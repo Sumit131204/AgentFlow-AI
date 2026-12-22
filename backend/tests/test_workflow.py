@@ -40,6 +40,16 @@ def store() -> Store:
     return Store(engine)
 
 
+def test_health_requires_migrated_database(store: Store) -> None:
+    with TestClient(create_app(Workflow(store, InMemorySaver(), MockProvider()))) as client:
+        assert client.get("/health/ready").json() == {"status": "ok", "database": "ok"}
+        Base.metadata.drop_all(store.engine)
+        assert client.get("/health").json() == {"status": "ok"}
+        response = client.get("/health/ready")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Database unavailable"}
+
+
 def run(store: Store, provider: MockProvider, limits: Limits | None = None) -> dict[str, Any]:
     workflow = Workflow(store, InMemorySaver(), provider)
     return workflow.execute(

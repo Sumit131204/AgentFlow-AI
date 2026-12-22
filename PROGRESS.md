@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and was approved for a local commit. Phase 6 planning can proceed. The Phase 1 frontend foundation is still needed for frontend implementation, and full-stack and Compose acceptance remain outstanding.
+Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and was approved for a local commit. Phase 1 foundation acceptance passed locally on 2026-12-22. Phase 6 is ready to begin and has not started. Earlier foundation gaps below are historical.
 
 ## Workspace inspection
 
@@ -23,7 +23,7 @@ Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and 
 | Phase | Status |
 | --- | --- |
 | 0 — Planning | Complete |
-| 1 — Project foundation and persistence | Pending (partial backend prerequisites added in Phase 2) |
+| 1 — Project foundation and persistence | Passed local verification on 2026-12-22 |
 | 2 — Deterministic agent workflow and checkpoints | Complete |
 | 3 — Background lifecycle and human control | Verified and approved at `5a0a62b`; targeted P2 fixes verified locally |
 | 4 — Live model providers, usage and cost accounting | Passed independent re-verification and approved |
@@ -241,20 +241,42 @@ The PostgreSQL checkpoint integration test passed again using a temporary passwo
 - Before introducing background workers, address execution ownership loss. The Phase 2 development harness holds a PostgreSQL session advisory lock on a separate connection from its writes. If that connection dies, a continuing executor has no fencing mechanism to prevent stale writes after another executor acquires the lock. Phase 3 needs ownership validation/fencing and a connection-loss regression test as specified by the architecture. This requires a design decision in that phase and was outside the minor review fixes.
 - No Phase 3 work, commits or pushes were performed.
 
-## Remaining Phase 1 foundation
+## Phase 1 foundation verification, 2026-12-22
 
-1. Complete the full local stack configuration. Docker Desktop and WSL2 availability were checked in the post-commit review; project Compose verification requires the missing manifest and service configuration.
-2. Create the frontend foundation, health endpoints and shared development startup configuration.
-3. Complete Vitest and credential-free CI configuration, then run all Phase 1 acceptance checks.
-4. Verify all Phase 1 acceptance criteria before claiming the full-stack foundation or release checkpoint. Preserve the verified Phase 2 and Phase 3 backend behavior.
+### Phase-verifier review against `4b03e29`
+
+**PASS — ready for a local commit.** Reviewed the unstaged changes and new files. Nothing was staged. All four criteria passed. The clean-copy install evidence below was reused. This review repeated startup with a new Compose project and empty volumes.
+
+| Check | Exit | Evidence |
+| --- | --- | --- |
+| `docker compose config --quiet` and `docker compose up --build -d --wait --wait-timeout 120` | 0 each | Only the API published a container port, on 127.0.0.1. PostgreSQL reported Alembic head `0004_research`. |
+| `node smoke.mjs` from frontend | 0 | Vite served the entry point and proxied readiness. API liveness and SQL readiness passed. The approval ID survived database and application restarts. The mock worker completed the run and ChromaDB index rebuild succeeded. |
+| `docker compose config --quiet` with empty POSTGRES_PASSWORD | 1 expected | Explicit required-variable error. No provider credentials needed. |
+| `python -m pytest -q tests/test_settings.py tests/test_workflow.py tests/test_postgres.py::test_postgres_migration_and_checkpoint_restart` from backend | 0 | 38 passed, none skipped, one existing Starlette/AnyIO deprecation warning. Separate fresh PostgreSQL 17.9 database. Includes invalid settings, redaction, HTTP 503 and checkpoint recovery. |
+| `python -m ruff check app tests`, `python -m ruff format --check app tests`, `python -m mypy app tests` | 0 each | Lint, formatting and types passed. |
+| `npm run format`, `npm run lint`, `npm run test`, `npm run build` | 0 each | One Vitest test passed. TypeScript and production build passed. |
+| `docker compose down -v` on the disposable project | 0 | Temporary stack and volumes removed. Dedicated test database stopped. |
+
+No P0/P1 or security blockers found. **P3** — `compose.yaml:38-41` checks only the ChromaDB TCP listener. A successful connection cannot establish HTTP readiness. Consider a bounded HTTP heartbeat probe during hardening. The end-to-end index rebuild passed. Hosted GitHub Actions remains unverified. Phase 6 remains untouched.
+
+### Implementation evidence
+
+**PASS** for all four roadmap criteria. See [local setup and smoke test](README.md). Compose runs the backend services and host Vite runs the connection page as allowed by the architecture. Existing settings, models, migrations and workflow code were reused.
+
+1. Clean startup passed on Docker Desktop 29.10.2 with Linux containers. A clean copy of tracked and new project inputs excluding ignored files, fresh volumes and npm ci passed docker compose config --quiet, up --build -d --wait and node smoke.mjs. Vite served HTML and TSX, /health returned OK and proxied /health/ready confirmed SQL access. Services used internal networking and only the API and Vite bound host loopback.
+2. PostgreSQL 17.9 reached 0004_research. The smoke test recovered the identical pending approval across PostgreSQL, API, worker and Beat restarts, resumed via Redis 7 and Celery prefork, completed a fixture report and rebuilt its ChromaDB 1.1.1 index. The first attempt hit ECONNRESET on a stale HTTP connection. Closing test connections between reads fixed this and two full runs passed. Temporary services and volumes were removed.
+3. Missing POSTGRES_PASSWORD correctly rejected by Compose (expected exit 1). Settings tests covered missing and invalid database URLs, redaction, Redis validation and the internal Chroma hostname. No provider keys or live models were used.
+4. Python 3.12 targeted pytest for test_settings.py, test_workflow.py and test_postgres.py::test_postgres_migration_and_checkpoint_restart passed 38 with a dedicated fresh database. The overlapping pytest -q -m "not postgres" run passed 144, skipped 9 and deselected 5. Both emitted the existing Starlette/AnyIO deprecation warning. Ruff check, Ruff format --check and mypy on app and tests passed. Node 22.19.0 and npm 10.9.3 passed npm ci, format, lint, Vitest (1 test covering failure, 503 and recovery), tsc and Vite production build. Initial npm registry access was sandbox-blocked and npm 10 dependency resolution crashed, so npm 11 via npx generated the lockfile. All final positive checks exited 0.
+
+GitHub Actions YAML parsed and was reviewed for backend and frontend checks, dedicated migration recovery, Compose startup, smoke and cleanup. Hosted execution remains unverified. No Phase 1 blockers. No dashboard or export changes.
 
 ## Pending decisions and verification
 
-- Phase 2 direct backend dependency versions and PostgreSQL checkpoint integration have been tested. Full-stack dependency versions and provider-specific capabilities remain pending.
+- Phase 2 direct backend dependency versions and PostgreSQL checkpoint integration have been tested. Live provider capabilities remain environment-dependent.
 - Validate the selected local embedding model and retrieval limits on the target machine.
 - Validate recovery behavior, runtime memory and performance targets on the actual local stack. These have not been measured yet.
 - Confirm an open-source license before release.
-- The repository contains the Phase 2 through Phase 5 backend, migrations and tests. Frontend and CI implementation remain pending.
+- Hosted CI execution remains pending.
 
 ## Checkpoint update template
 

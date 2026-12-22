@@ -1,7 +1,21 @@
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.runtime import BrokerSettings
+from app.runtime import BrokerSettings, Settings
+
+
+def test_required_database_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTFLOW_DATABASE_URL", raising=False)
+    with pytest.raises(ValidationError, match="database_url"):
+        Settings()  # type: ignore[call-arg]
+    monkeypatch.setenv("AGENTFLOW_DATABASE_URL", "sqlite:///test-secret")
+    with pytest.raises(ValidationError, match="PostgreSQL") as error:
+        Settings()  # type: ignore[call-arg]
+    assert "test-secret" not in str(error.value)
+    monkeypatch.setenv("AGENTFLOW_DATABASE_URL", "postgresql://db/agentflow")
+    monkeypatch.setenv("AGENTFLOW_MEMORY__HOST", "chroma")
+    settings = Settings()  # type: ignore[call-arg]
+    assert settings.memory.host == "chroma"
 
 
 @pytest.mark.parametrize(

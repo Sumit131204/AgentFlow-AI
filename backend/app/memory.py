@@ -4,7 +4,7 @@ import asyncio
 import math
 import re
 from hashlib import sha256
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 import httpx
@@ -65,6 +65,7 @@ def records(store: Store, run: Run) -> dict[str, Evidence]:
 
 
 class MemorySettings(BaseModel):
+    host: Literal["127.0.0.1", "chroma"] = "127.0.0.1"
     port: int = Field(default=8001, ge=1, le=65535)
     workspace: str = Field(default="local", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     model: str = Field(default="fixture", pattern=r"^[\w.:-]{1,80}$")
@@ -110,7 +111,10 @@ class Memory:
     def __init__(self, settings: MemorySettings, encoder: Encoder | None = None):
         self.settings = settings
         self.encoder = encoder or LocalEncoder(settings)
-        self.base = f"http://127.0.0.1:{settings.port}/api/v2/tenants/default_tenant/databases/default_database/collections"
+        self.base = (
+            f"http://{settings.host}:{settings.port}/api/v2/tenants/"
+            "default_tenant/databases/default_database/collections"
+        )
         self.name = "agentflow-" + digest(f"v1:{settings.model}:{settings.dimensions}")[:20]
 
     async def sync(

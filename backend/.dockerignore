@@ -1,0 +1,6 @@
+*
+!app/
+!alembic/
+!pyproject.toml
+**/__pycache__/
+**/.env*

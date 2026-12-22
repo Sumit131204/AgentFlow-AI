@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.contracts import Limits, RunRequest, Scope
 from app.runtime import Settings
@@ -46,6 +47,20 @@ def create_app(
                 engine.dispose()
 
     api = FastAPI(title="AgentFlow AI", lifespan=lifespan)
+
+    @api.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @api.get("/health/ready")
+    def ready(request: Request) -> dict[str, str]:
+        store: Store = request.app.state.store
+        try:
+            with store.engine.connect() as connection:
+                connection.exec_driver_sql("SELECT id FROM runs LIMIT 0")
+        except SQLAlchemyError:
+            raise HTTPException(503, "Database unavailable") from None
+        return {"status": "ok", "database": "ok"}
 
     @api.get("/api/v1/models")
     def models(request: Request) -> list[dict[str, Any]]:

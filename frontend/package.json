@@ -1,0 +1,30 @@
+{
+  "name": "agentflow-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "format": "prettier --check src vite.config.ts index.html"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1",
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10.17.0",
+    "jsdom": "^27",
+    "prettier": "^3",
+    "tailwindcss": "^4.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8",
+    "vite": "^7.3.0",
+    "vitest": "^4"
+  }
+}
