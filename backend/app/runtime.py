@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from alembic.config import Config
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -29,8 +29,13 @@ class BrokerSettings(BaseSettings):
             url = urlsplit(value.get_secret_value())
             if url.scheme not in ("redis", "rediss") or not url.hostname or url.port == 0:
                 raise ValueError
+            database = unquote(url.path.removeprefix("/"))
+            if database and int(database) < 0:
+                raise ValueError
         except ValueError:
-            raise ValueError("Redis URL must be a redis or rediss connection URI") from None
+            raise ValueError(
+                "Redis URL must be a redis or rediss connection URI with a nonnegative database number"
+            ) from None
         return value
 
 

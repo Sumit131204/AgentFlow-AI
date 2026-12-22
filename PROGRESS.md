@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 3 — Background lifecycle and human control is implemented as of 2026-12-22 and awaits independent verification. All Phase 3 implementation checks passed using fixture-driven execution with real PostgreSQL and Redis. The Phase 1 full-stack foundation remains outstanding. Phase 4 is pending.
+Phase 3 — Background lifecycle and human control passed independent verification, was approved, and was committed locally as `5a0a62b`. The 2026-12-22 targeted follow-up resolved both nonblocking P2 findings and demonstrated Linux prefork execution and hard-timeout recovery. Phase 4 backend development is READY. Phase 1 full-stack scaffolding and Compose acceptance remain outstanding.
 
 ## Workspace inspection
 
@@ -25,7 +25,7 @@ Phase 3 — Background lifecycle and human control is implemented as of 2026-12-
 | 0 — Planning | Complete |
 | 1 — Project foundation and persistence | Pending (partial backend prerequisites added in Phase 2) |
 | 2 — Deterministic agent workflow and checkpoints | Complete |
-| 3 — Background lifecycle and human control | Implemented — awaiting independent verification |
+| 3 — Background lifecycle and human control | Verified and approved at `5a0a62b`; targeted P2 fixes verified locally |
 | 4 — Live model providers, usage and cost accounting | Pending |
 | 5 — Research tools, grounding and semantic memory | Pending |
 | 6 — Frontend and report export | Pending |
@@ -73,6 +73,39 @@ The integration suite used temporary, password-protected, loopback-only PostgreS
 - No outstanding Phase 3 implementation acceptance failures. Independent phase verification is pending.
 - The Phase 1 frontend, CI and Docker Compose acceptance checks remain outstanding. The Windows solo worker does not enforce Celery's process-level hard time limit; Linux prefork verification remains pending. The mock workflow retains its persisted active runtime and attempt limits.
 - No live model calls, Phase 4 implementation, commits or pushes were performed.
+
+## Targeted post-commit blocker review (2026-12-22)
+
+The independent Phase 3 review passed all five roadmap criteria with 36 passing tests, real PostgreSQL/Redis integration, and an API, worker and Beat smoke test. The phase was subsequently approved and committed locally as `5a0a62b`. This review is limited to outstanding foundation work, Docker environment verification, Linux prefork execution and the two P2 findings.
+
+| Issue | Root cause and relevant files | Impact and resolution | Blocks Phase 4 backend development? |
+| --- | --- | --- | --- |
+| Phase 1 foundation | Phase 2 began before Phase 1 was complete. `ROADMAP.md` and `PROJECT_SPEC.md` require a frontend scaffold, health endpoints, shared development configuration, Compose, Vitest and credential-free CI. `backend/app/main.py` has no health endpoints; `frontend/`, `.github/workflows/`, Compose manifests and project Dockerfiles are absent. Python 3.12, Node 22.19.0 and npm 10.9.3 are available on Windows. | Backend database settings, persistence, migrations and the mock worker were verified in earlier phases. The missing full-stack deliverables block Phase 1 acceptance and reproducible frontend development. Complete them in a dedicated Phase 1 foundation task; most can be implemented in the current Windows environment. This is broader than the minor fixes authorized in this review. | No, but the Phase 1/full-stack checkpoint remains blocked. |
+| Docker Compose | Docker CLI and Compose are installed. Docker Desktop was stopped, so the Linux engine pipe was absent. WSL2 was installed and accessible outside the sandbox. `docker desktop start` brought the engine online. `docker compose -f compose.yaml config --quiet` failed because `compose.yaml` is absent. | Engine availability was restored; isolated Linux containers ran successfully. A clean-checkout Compose stack, API/database health checks and shared container configuration cannot be verified until the missing Phase 1 manifests and health endpoints are implemented. | No; reproducible stack verification remains pending. |
+| Linux prefork | The Windows development worker uses the solo pool, which cannot demonstrate process-level hard timeouts. Ubuntu WSL2 has Python 3.14.4, without the project's required Python 3.12 or local test-service tooling. Relevant code is `backend/app/worker.py` and `backend/app/runtime.py`; startup commands are in `backend/README.md`. | Used the restored Docker engine with isolated Python 3.12, PostgreSQL 17.9 and Redis Linux containers. Verified one-slot prefork execution, approval, report completion and a short mock-only hard timeout that killed a worker child. Reconciliation recovered the interrupted reservation and completed the same run. No system software installation command was required. | No; functional prefork checks passed. |
+| P2 — Invalid Redis database URL | `backend/app/runtime.py` previously checked the URI scheme, host and port only. A nonnumeric database path passed settings validation and failed later in the Redis transport. | Fixed startup validation of the optional, URL-decoded database number. Added `backend/tests/test_settings.py` cases for valid URLs, invalid/negative paths and sanitized errors. | Resolved. |
+| P2 — Republishing while an owner is active | `Store.claim_publications` in `backend/app/store.py` selected expired leases regardless of a live execution lock. This generated redundant jobs if reconciliation overlapped a running worker. | Fixed the PostgreSQL query to exclude runs with a currently granted exclusive execution advisory lock in the same database. Expired leases remain recoverable when the lock is lost; generation checks and fencing still cover delivery races. Extended the real PostgreSQL connection-loss regression in `backend/tests/test_postgres.py`. | Resolved. |
+
+### Verification of targeted changes
+
+| Check | Actual result |
+| --- | --- |
+| `python -m pytest -q tests/test_settings.py tests/test_lifecycle.py` (Windows) | 17 passed, 1 existing Starlette/AnyIO deprecation warning; exit 0. |
+| `python -m pytest -q tests/test_postgres.py::test_background_ownership_loss_and_recovery tests/test_postgres.py::test_real_redis_worker_approval_and_duplicate_delivery` (Linux containers) | 2 passed, 1 existing Starlette/AnyIO deprecation warning; exit 0. The expired lease was suppressed during ownership and immediately eligible after connection loss. |
+| `ruff check` and `ruff format --check` on the four affected Python files | Passed, exit 0. |
+| `mypy app tests` | Passed, 13 source files, exit 0. |
+| Linux API/Beat/actual prefork worker smoke | Functional assertions passed: worker used the prefork pool with one slot, approved the fixture plan and completed an 11-step report with 5 model calls. |
+| Linux prefork hard-timeout probe | Functional assertions passed: a temporary 3-second task limit killed the child during a deliberately stalled mock invocation, the replacement child recovered the run with an interrupted attempt, and the approved run completed with 6 accounted model calls and 11 logical steps. |
+| Docker test runner shutdown | Exit 125, because the Docker daemon disconnected after the functional checks passed. Docker's installer log and the version change from Desktop 4.79.0 to 4.103.0 (engine 29.5.3 to 29.10.2) show that an automatic update occurred during the run. No installer or update command was issued. Engine access was restored, and both stopped test service containers and their isolated network were explicitly removed. A clean test-runner shutdown under the updated engine has not been independently verified. |
+| `docker compose -f compose.yaml config --quiet` | Blocked, exit 1: the repository has no Compose manifest. |
+
+Previously verified Phase 2 functionality and unrelated tests were not rerun. No provider API calls, system-level installation commands, Phase 4 implementation, Git commit or push were performed in this review.
+
+### Remaining work and readiness
+
+- **Phase 4 backend development: READY.** The verified worker, durable ledger, mock adapter and corrected broker/reconciliation behavior support provider implementation and credential-free contract tests. Full-stack foundation acceptance is still pending and must be completed separately before claiming a reproducible application stack.
+- Docker Desktop is reachable after its update. If stopped on a future session, run `docker desktop start`, `wsl --list --verbose` and `docker info`. Once Phase 1 adds the Compose manifest and API health endpoints, verify with `docker compose config --quiet`, `docker compose up --build -d` and `docker compose ps`, and test the documented API/database health checks and restart behavior.
+- Linux prefork behavior and the hard-timeout recovery path have functional evidence. A clean end-to-end container shutdown and Compose-managed worker verification remain environment-dependent follow-up checks. On Linux the worker command is `python -m celery -A app.worker:celery_app worker --pool=prefork --concurrency=1 --loglevel=INFO`.
 
 ## Phase 2 checkpoint (2026-12-22)
 
@@ -134,16 +167,16 @@ The PostgreSQL checkpoint integration test passed again using a temporary passwo
 
 ### Readiness and unresolved design concern
 
-- Phase 3 readiness is blocked by the remaining Phase 1 work, including frontend startup/tests and Docker Compose verification.
+- At the Phase 2 review, Phase 3 readiness was blocked by the remaining Phase 1 work, including frontend startup/tests and Docker Compose verification. The subsequent approved Phase 3 implementation proceeded using independent backend test services.
 - Before introducing background workers, address execution ownership loss. The Phase 2 development harness holds a PostgreSQL session advisory lock on a separate connection from its writes. If that connection dies, a continuing executor has no fencing mechanism to prevent stale writes after another executor acquires the lock. Phase 3 needs ownership validation/fencing and a connection-loss regression test as specified by the architecture. This requires a design decision in that phase and was outside the minor review fixes.
 - No Phase 3 work, commits or pushes were performed.
 
 ## Remaining Phase 1 foundation
 
-1. Verify Docker Desktop/Compose and WSL2 availability and complete the full local stack configuration.
+1. Complete the full local stack configuration. Docker Desktop and WSL2 availability were checked in the post-commit review; project Compose verification requires the missing manifest and service configuration.
 2. Create the frontend foundation, health endpoints and shared development startup configuration.
 3. Complete Vitest and credential-free CI configuration, then run all Phase 1 acceptance checks.
-4. Revisit the Phase 1 checkpoint before advancing background lifecycle work. Keep the existing Phase 2 test suite passing.
+4. Verify all Phase 1 acceptance criteria before claiming the full-stack foundation or release checkpoint. Preserve the verified Phase 2 and Phase 3 backend behavior.
 
 ## Pending decisions and verification
 
@@ -151,7 +184,7 @@ The PostgreSQL checkpoint integration test passed again using a temporary passwo
 - Select the initial live embedding model, model allowlist, pricing table and HTTP retrieval limits in their respective phases.
 - Validate recovery behavior, runtime memory and performance targets on the actual local stack. These have not been measured yet.
 - Confirm an open-source license before release.
-- The repository now contains the Phase 2 backend, migration and tests. Frontend and CI implementation remain pending.
+- The repository contains the Phase 2 and Phase 3 backend, migrations and tests. Frontend and CI implementation remain pending.
 
 ## Checkpoint update template
 

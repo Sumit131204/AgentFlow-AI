@@ -69,13 +69,19 @@ def test_background_ownership_loss_and_recovery() -> None:
     initialize_database(settings)
     engine = postgres_engine(dsn)
     store = Store(engine)
-    run_id = store.create(RunRequest(objective="Fence test"), Limits(), time.time(), True).id
+    created_at = time.time()
+    run_id = store.create(RunRequest(objective="Fence test"), Limits(), created_at, True).id
+    assert store.claim_publications(created_at, run_id) == [(run_id, 1)]
+    expired_lease = created_at + 16
     try:
         with open_workflow(settings) as workflow:
             pid = workflow.checkpoint_connection.info.backend_pid
 
             class LostOwner(MockProvider):
                 def invoke(self, request: ProviderRequest) -> ProviderResult:
+                    # Reconciliation must leave an expired publication lease alone
+                    # while an execution owner still holds the checkpoint lock.
+                    assert store.claim_publications(expired_lease, run_id) == []
                     with pytest.raises(RunBusy), open_workflow(settings) as duplicate:
                         duplicate.execute(run_id, 1)
                     with engine.begin() as connection:
@@ -91,6 +97,7 @@ def test_background_ownership_loss_and_recovery() -> None:
         planner = next(step for step in before["steps"] if step["agent"] == "planner")
         assert planner["output"] is None
         assert before["model_calls"] == 1
+        assert store.claim_publications(expired_lease, run_id) == [(run_id, 1)]
         with open_workflow(settings) as workflow:
             first = workflow.execute(run_id, 1)
         assert first["status"] == "awaiting_approval"

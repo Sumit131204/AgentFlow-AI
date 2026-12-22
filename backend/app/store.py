@@ -308,8 +308,8 @@ class Store:
         dispatch.due_at = dispatch.publish_after = now + delay
 
     def claim_publications(self, now: float, run_id: str | None = None) -> list[tuple[str, int]]:
-        # A publication lease expires even after a successful send. Redis delivery
-        # can be lost; runnable records remain eligible until suspended or terminal.
+        # Redis delivery can be lost even after a successful send. Republish expired
+        # leases unless a PostgreSQL execution owner currently holds the run lock.
         with self.sessions.begin() as session:
             query = (
                 select(Dispatch)
@@ -319,6 +319,20 @@ class Store:
                 .limit(100)
                 .with_for_update(skip_locked=True, of=Dispatch)
             )
+            if self.engine.dialect.name == "postgresql":
+                # Advisory lock keys are the first 64 bits of the run UUID. Match
+                # their two unsigned 32-bit components in the current database.
+                query = query.where(
+                    text(
+                        "NOT EXISTS (SELECT 1 FROM pg_locks "
+                        "WHERE locktype = 'advisory' AND objsubid = 1 AND granted "
+                        "AND mode = 'ExclusiveLock' "
+                        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                        "AND lpad(to_hex(classid::bigint), 8, '0') || "
+                        "lpad(to_hex(objid::bigint), 8, '0') = "
+                        "left(replace(run_dispatches.run_id, '-', ''), 16))"
+                    )
+                )
             if run_id is not None:
                 query = query.where(Dispatch.run_id == run_id)
             records = list(session.scalars(query))

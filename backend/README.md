@@ -13,7 +13,7 @@ Set-Location backend
 ..\.venv\Scripts\Activate.ps1
 ```
 
-Provide `AGENTFLOW_DATABASE_URL` as a `postgresql://` connection URI for the development database and `AGENTFLOW_REDIS_URL` as a `redis://` or `rediss://` connection URI for the broker. Redis defaults to `redis://127.0.0.1:6379/0`. Use locally configured credentials and URL-encode any reserved characters in passwords. Optional settings such as `AGENTFLOW_LIMITS__MAX_STEPS` can lower the server-side limits.
+Provide `AGENTFLOW_DATABASE_URL` as a `postgresql://` connection URI for the development database and `AGENTFLOW_REDIS_URL` as a `redis://` or `rediss://` connection URI for the broker. Redis defaults to `redis://127.0.0.1:6379/0`. When supplied, the database number in the Redis URL must be a nonnegative integer. Use locally configured credentials and URL-encode any reserved characters in passwords. Optional settings such as `AGENTFLOW_LIMITS__MAX_STEPS` can lower the server-side limits.
 
 ```powershell
 python -m app.cli init-db
@@ -38,7 +38,7 @@ python -m celery -A app.worker:celery_app worker --pool=solo --concurrency=1 --l
 python -m celery -A app.worker:celery_app beat --loglevel=INFO --schedule ../.cache/celerybeat-schedule
 ```
 
-Create the repository's ignored `.cache` directory before launching Beat if it does not exist. Beat enqueues a reconciliation task every five seconds. PostgreSQL retains a dispatch record for runnable runs, with a 15-second publication lease covering failed, interrupted or ambiguous Redis delivery.
+Create the repository's ignored `.cache` directory before launching Beat if it does not exist. Beat enqueues a reconciliation task every five seconds. PostgreSQL retains a dispatch record for runnable runs, with a 15-second publication lease covering failed, interrupted or ambiguous Redis delivery. Reconciliation skips expired leases while the same database has a granted execution advisory lock for the run. An expired lease is eligible again when execution ownership is released or lost.
 
 Use the interactive documentation at `http://127.0.0.1:8000/docs` or another PowerShell session to submit a run:
 
