@@ -11,7 +11,8 @@ from sqlalchemy.engine import make_url
 
 from alembic import command
 from app.contracts import Limits
-from app.providers import MockProvider
+from app.live import ConfiguredProvider
+from app.providers import ModelConfig
 from app.store import Store, postgres_engine
 from app.workflow import Workflow
 
@@ -41,6 +42,7 @@ class BrokerSettings(BaseSettings):
 
 class Settings(BrokerSettings):
     database_url: SecretStr
+    models: ModelConfig = ModelConfig()
     limits: Limits = Limits()
 
     @field_validator("database_url")
@@ -70,6 +72,11 @@ def open_workflow(settings: Settings) -> Iterator[Workflow]:
     engine = postgres_engine(dsn)
     try:
         with PostgresSaver.from_conn_string(dsn) as saver:
-            yield Workflow(Store(engine), saver, MockProvider(), checkpoint_connection=saver.conn)
+            yield Workflow(
+                Store(engine, settings.models),
+                saver,
+                ConfiguredProvider(settings.models),
+                checkpoint_connection=saver.conn,
+            )
     finally:
         engine.dispose()

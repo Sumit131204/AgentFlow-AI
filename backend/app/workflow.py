@@ -24,8 +24,20 @@ from app.contracts import (
     draft_issues,
     render_report,
 )
-from app.providers import FIXTURE, Message, Provider, ProviderError, ProviderRequest, ProviderResult
+from app.providers import (
+    FIXTURE,
+    MOCK,
+    Message,
+    Provider,
+    ProviderError,
+    ProviderRequest,
+    ProviderResult,
+)
 from app.store import TERMINAL, Run, RunSuspended, Store, WorkflowFailure
+
+
+def valid_token_count(value: int | None) -> int | None:
+    return value if type(value) is int and 0 <= value <= 100_000_000 else None
 
 
 class GraphState(TypedDict):
@@ -164,6 +176,11 @@ class Workflow:
             "writer": ("planner", "analysis"),
             "reviewer": ("planner", "research", "writer"),
         }
+        if run.model != MOCK:
+            if agent == "research":
+                inputs["fixture"] = dict(FIXTURE)
+            if agent == "writer":
+                dependencies["writer"] = ("planner", "research", "analysis")
         for dependency in dependencies[agent]:
             inputs[dependency] = self.read(state, dependency).model_dump()
         if agent == "writer" and "reviewer" in state["refs"]:
@@ -217,22 +234,28 @@ class Workflow:
             try:
                 started = self.clock()
                 result = self.provider.invoke(request)
-                usage = (result.input_tokens, result.output_tokens)
-                if any(
-                    value is not None and (type(value) is not int or value < 0) for value in usage
-                ):
-                    usage = (None, None)
+                usage = (
+                    valid_token_count(result.input_tokens),
+                    valid_token_count(result.output_tokens),
+                )
+                if usage != (result.input_tokens, result.output_tokens):
                     raise WorkflowFailure("invalid_usage")
                 self.store.remaining(run, self.clock())
                 if (usage[1] is not None and usage[1] > request.output_limit) or (usage[0] or 0) + (
                     usage[1] or 0
                 ) > reserve:
                     raise WorkflowFailure("token_reservation_exceeded")
+                if result.refused:
+                    raise WorkflowFailure("provider_refusal")
                 output = self.validate_output(state, agent, result)
             except ValidationError:
                 error, retry = "invalid_output", True
             except ProviderError as exc:
-                error = "transient_provider_error" if exc.retryable else "provider_error"
+                error = (
+                    "call_timeout_exceeded"
+                    if exc.timeout
+                    else ("transient_provider_error" if exc.retryable else "provider_error")
+                )
                 retry = exc.retryable
             except WorkflowFailure as exc:
                 error = exc.code

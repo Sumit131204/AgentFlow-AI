@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from typing import Any, Iterator
 from uuid import UUID, uuid4
 
@@ -20,6 +21,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.contracts import Agent, Limits, RunRequest
+from app.providers import MOCK, ModelConfig, Rate
 
 
 class WorkflowFailure(Exception):
@@ -128,11 +130,41 @@ class Attempt(Base):
     model: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(20))
     error_code: Mapped[str | None] = mapped_column(String(80))
+    rate: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     reserved_tokens: Mapped[int] = mapped_column(Integer)
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[float] = mapped_column(Float)
     finished_at: Mapped[float | None] = mapped_column(Float)
+
+
+def invocation_usage(attempt: Attempt) -> dict[str, Any]:
+    inputs, outputs = attempt.input_tokens, attempt.output_tokens
+    cost = None
+    provenance = "unknown"
+    if inputs is not None and outputs is not None:
+        provenance = "estimated" if attempt.model == MOCK else "reported"
+        if attempt.model == MOCK:
+            cost = Decimal(0)
+        elif attempt.rate:
+            cost = Rate.model_validate(attempt.rate).estimate(inputs, outputs)
+    return {"usage_source": provenance, "estimated_cost_usd": cost}
+
+
+def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    unknown = sum(row["usage_source"] == "unknown" for row in rows)
+    missing = sum(row["estimated_cost_usd"] is None for row in rows)
+    subtotal = sum((row["estimated_cost_usd"] or Decimal(0) for row in rows), Decimal(0))
+    return {
+        "calls": len(rows),
+        "unknown_usage_calls": unknown,
+        "unpriced_calls": missing,
+        "missing_rate_calls": sum(row["model"] != MOCK and not row["rate"] for row in rows),
+        "known_input_tokens": sum(row["input_tokens"] or 0 for row in rows),
+        "known_output_tokens": sum(row["output_tokens"] or 0 for row in rows),
+        "known_cost_usd": subtotal,
+        "estimated_cost_usd": None if missing else subtotal,
+    }
 
 
 def postgres_engine(dsn: str) -> Engine:
@@ -142,7 +174,8 @@ def postgres_engine(dsn: str) -> Engine:
 
 
 class Store:
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, models: ModelConfig | None = None):
+        self.models = models or ModelConfig()
         self.engine = engine
         self.sessions = sessionmaker(engine, expire_on_commit=False)
         self.owner: ContextVar[tuple[str, int, int | None] | None] = ContextVar(
@@ -203,6 +236,8 @@ class Store:
     def create(
         self, request: RunRequest, limits: Limits, now: float, background: bool = False
     ) -> Run:
+        if request.model not in self.models.available():
+            raise WorkflowFailure("model_unavailable")
         run = Run(
             id=str(uuid4()),
             objective=request.objective,
@@ -564,6 +599,7 @@ class Store:
                 raise WorkflowFailure("call_limit_exceeded")
             if run.charged_tokens + reserve > limits.max_tokens:
                 raise WorkflowFailure("token_budget_exceeded")
+            rate = self.models.allowlist.get(run.model)
             number = len(attempts) + 1
             session.add(
                 Attempt(
@@ -572,6 +608,7 @@ class Store:
                     number=number,
                     model=run.model if reserve else None,
                     status="running",
+                    rate=rate.model_dump(mode="json") if reserve and rate else None,
                     reserved_tokens=reserve,
                     started_at=now,
                 )
@@ -695,10 +732,26 @@ class Store:
             def fields(row: Base) -> dict[str, Any]:
                 return {column.key: getattr(row, column.key) for column in row.__table__.columns}
 
+            agents = {step.ordinal: step.agent for step in steps}
+            rows = [fields(a) for a in attempts]
+            calls = []
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for row, attempt in zip(rows, attempts, strict=True):
+                if attempt.model:
+                    agent = agents[attempt.ordinal]
+                    row.update(
+                        invocation_usage(attempt), agent=agent, provider=attempt.model.split("/")[0]
+                    )
+                    calls.append(row)
+                    grouped.setdefault(agent, []).append(row)
             approval = session.scalar(select(Approval).where(Approval.run_id == run_id))
             return {
+                "usage": {
+                    **aggregate(calls),
+                    "by_agent": {agent: aggregate(items) for agent, items in grouped.items()},
+                },
                 **{key: value for key, value in fields(run).items() if key != "owner_version"},
                 "approval": fields(approval) if approval is not None else None,
                 "steps": [fields(step) for step in steps],
-                "attempts": [fields(attempt) for attempt in attempts],
+                "attempts": rows,
             }

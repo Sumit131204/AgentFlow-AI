@@ -39,7 +39,7 @@ def create_app(
             settings = Settings()  # type: ignore[call-arg]
             engine = postgres_engine(settings.database_url.get_secret_value())
             try:
-                api.state.store = Store(engine)
+                api.state.store = Store(engine, settings.models)
                 api.state.limits = settings.limits
                 yield
             finally:
@@ -47,9 +47,29 @@ def create_app(
 
     api = FastAPI(title="AgentFlow AI", lifespan=lifespan)
 
+    @api.get("/api/v1/models")
+    def models(request: Request) -> list[dict[str, Any]]:
+        store: Store = request.app.state.store
+        return [
+            {
+                "model": name,
+                "provider": name.split("/")[0],
+                "external": not name.startswith("mock/"),
+                "structured_output": {
+                    "mock": "fixture",
+                    "openai": "json_object",
+                    "anthropic": "tool_schema",
+                }[name.split("/")[0]],
+                "rate": store.models.allowlist.get(name),
+            }
+            for name in store.models.available()
+        ]
+
     @api.post("/api/v1/runs", status_code=202)
     def create_run(body: RunRequest, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
         store: Store = request.app.state.store
+        if body.model not in store.models.available():
+            raise HTTPException(422, "Model unavailable")
         clock = workflow.clock if workflow is not None else time.time
         run_id = store.create(body, request.app.state.limits, clock(), background).id
         if background:

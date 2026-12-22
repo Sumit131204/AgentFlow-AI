@@ -1,4 +1,18 @@
-# Backend — Background mock workflow
+# Backend — Background workflow
+
+## Model selection and usage
+
+Apply migration 0003 with `python -m app.cli init-db` before starting the API and worker. Both processes must use the same server settings. Default runs use `mock/fixture-v1` offline. Live models receive the objective, context, synthetic evidence and relevant agent outputs. Never submit secrets. Research remains fixture-only.
+
+Set `AGENTFLOW_MODELS` to a JSON object with an `allowlist` mapping. Replace the illustrative IDs and sample USD prices below with compatible models and your dated rates. Use null for unknown pricing. Supply `AGENTFLOW_MODELS__OPENAI_KEY` and/or `AGENTFLOW_MODELS__ANTHROPIC_KEY` separately through server secrets. Only enable OpenAI Chat Completions models supporting JSON mode and max_completion_tokens, or Anthropic Messages models supporting forced tool choice.
+
+```json
+{"allowlist":{"openai/your-model":{"effective_date":"2026-12-22","input_usd_per_million":"1","output_usd_per_million":"2"},"anthropic/your-model":null}}
+```
+
+`GET /api/v1/models` lists locally configured selections with credentials. It does not probe remote access. Pass the exact `model` string to `POST /api/v1/runs`. After explicit paid-call approval only, use `python -m app.cli smoke PROVIDER/MODEL --allow-paid` separately for each configured selection. This makes one synthetic review request with at most 10 seconds and 128 output tokens.
+
+`GET /api/v1/runs/{run_id}` includes attempt pricing and usage grouped by agent and run. Estimates use flat input/output prices, excluding special billing adjustments. Null totals indicate incomplete pricing or usage. Known subtotals omit unknown amounts. Charged tokens include conservative reservations for unknown usage. Mock byte estimates cost zero.
 
 ## Local verification (PowerShell)
 

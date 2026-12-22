@@ -52,4 +52,6 @@ AgentFlow AI is a multi-agent workflow platform built with LangGraph, FastAPI an
 
 Use `$phase-verifier` (`.agents/skills/phase-verifier/SKILL.md`) before declaring a development phase complete.
 
+Use `$issue-resolver` (`.agents/skills/issue-resolver/SKILL.md`) to reproduce and fix reported defects with regression tests, then return the changes to `$phase-verifier` for independent review.
+
 A task is complete when its acceptance criteria are satisfied, relevant tests pass and remaining limitations are documented.

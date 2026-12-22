@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 3 — Background lifecycle and human control passed independent verification, was approved, and was committed locally as `5a0a62b`. The 2026-12-22 targeted follow-up resolved both nonblocking P2 findings and demonstrated Linux prefork execution and hard-timeout recovery. Phase 4 backend development is READY. Phase 1 full-stack scaffolding and Compose acceptance remain outstanding.
+Phase 4 passed independent re-verification and was approved for a local commit against baseline 770a8fc. Phase 5 backend work is ready to begin. Phase 1 full-stack and Compose acceptance remain outstanding.
 
 ## Workspace inspection
 
@@ -26,11 +26,42 @@ Phase 3 — Background lifecycle and human control passed independent verificati
 | 1 — Project foundation and persistence | Pending (partial backend prerequisites added in Phase 2) |
 | 2 — Deterministic agent workflow and checkpoints | Complete |
 | 3 — Background lifecycle and human control | Verified and approved at `5a0a62b`; targeted P2 fixes verified locally |
-| 4 — Live model providers, usage and cost accounting | Pending |
+| 4 — Live model providers, usage and cost accounting | Passed independent re-verification and approved |
 | 5 — Research tools, grounding and semantic memory | Pending |
 | 6 — Frontend and report export | Pending |
 | 7 — MVP hardening and release checkpoint | Pending |
 | 8+ — Advanced features | Deferred |
+
+## Phase 4 independent re-verification
+
+**PASS.** All mandatory roadmap criteria passed with mock and stubbed providers. The 30 provider tests included 12 passing regression cases covering both P1 findings (quota classification, backoff and gzip handling) and the P2 partial usage finding. No findings remain open.
+
+Independent checks from backend all exited 0. `python -m pytest -q tests/test_providers.py` passed 30 tests. `python -m pytest -q --tb=short` passed 76 tests in 16.50 seconds with no skips and one existing Starlette/AnyIO deprecation warning. Real PostgreSQL and Redis integration passed and both temporary containers stopped successfully. `ruff check app alembic tests`, `ruff format --check app alembic tests` (19 files), `mypy app tests` (15 files) and `git diff --check` passed. Optional live checks remain unverified as documented below.
+
+## Phase 4 issue resolution
+
+- P1. HTTP 429 previously always triggered retries. Bounded structured error parsing now stops OpenAI insufficient_quota and Anthropic billing_error after one call. Temporary limits retain bounded retry and background backoff.
+- P1. HTTPX decoding errors escaped the adapter. Invalid gzip now produces a terminal provider_error. Tests check response closure, failed attempt and run, retained reservation, checkpoint state and duplicate delivery.
+- P2. Invalid usage discarded both counts. Each count now validates independently. Valid counts survive invalid_usage while incomplete costs remain unknown and conservative reservations remain in force.
+
+From backend, python -m pytest tests/test_providers.py -q -k "quota or gzip or partial" reproduced 9 failures and 2 passes before repair (exit 1), then 11 passes (exit 0). Including a further backoff case, python -m pytest -q tests/test_providers.py passed 30 tests. After an interrupted run and Docker Desktop restart, python -m pytest -q --tb=short passed 76 tests without skips using temporary PostgreSQL and Redis containers. Both stopped successfully. One existing Starlette/AnyIO deprecation warning remains. Provider suite, full suite, ruff check app alembic tests, ruff format --check app alembic tests, mypy app tests and git diff --check all exited 0. No paid calls. All deferred checks below remain pending.
+
+## Phase 4 implementation checkpoint (2026-12-22)
+
+- Reused the existing graph, supervisor, approval boundaries, typed contracts and attempt ledger. Planner orders dependent goals, Research copies the immutable fixture and records gaps, Analysis separates findings from uncertainty, Writer produces cited drafts and Reviewer returns revision issues. No new research services.
+- Added credential-filtered per-run selection and GET /api/v1/models. OpenAI uses JSON mode with a schema in the system message. Anthropic uses a forced structured return without executing tools. Both use fixed HTTPS endpoints, bounded responses and timeouts, and local validation. HTTPX moved from development to runtime dependencies.
+- Migration 0003_rates snapshots dated prices at reservation. Run details derive decimal estimates and per-agent totals from attempts, including retries. Missing prices and unknown usage remain explicit. Live input estimates use UTF-8 bytes plus schema and framing allowance. Configuration instructions are in backend/README.md.
+
+| Roadmap criterion | Implementation evidence |
+| --- | --- |
+| Shared provider contracts | Passed offline with scripted mock and stubbed OpenAI and Anthropic HTTP responses across all five agents. |
+| Selection and bounded failures | Passed unavailable selection, invalid input, malformed responses, timeout, transient and permanent error tests. |
+| Accounting | Passed retry, unknown usage, missing rates, reservation and historical estimate tests. |
+| Optional live smoke | OpenAI and Anthropic both unverified. No paid calls authorized or made. Explicit opt-in CLI available. Confirm account access, model compatibility, token estimates and output caps separately. |
+
+From backend, targeted workflow tests passed (25) and provider tests passed (18). Full python -m pytest -q passed 64 tests with no skips and one existing Starlette/AnyIO deprecation warning using temporary PostgreSQL 17.9 and Redis 7 containers. Ruff check and format check passed for app, alembic and tests. Mypy passed for app and tests (15 files). Git diff --check passed.
+
+No known offline implementation blocker. Preserve Phase 1 frontend, health checks, CI, clean Compose startup and restart verification, clean Docker runner shutdown after the engine update, and outstanding resource/performance measurements. Prior Linux prefork recovery evidence remains unchanged.
 
 ## Phase 3 implementation checkpoint (2026-12-22)
 
@@ -181,10 +212,10 @@ The PostgreSQL checkpoint integration test passed again using a temporary passwo
 ## Pending decisions and verification
 
 - Phase 2 direct backend dependency versions and PostgreSQL checkpoint integration have been tested. Full-stack dependency versions and provider-specific capabilities remain pending.
-- Select the initial live embedding model, model allowlist, pricing table and HTTP retrieval limits in their respective phases.
+- Select the initial live embedding model and HTTP retrieval limits in their respective phases.
 - Validate recovery behavior, runtime memory and performance targets on the actual local stack. These have not been measured yet.
 - Confirm an open-source license before release.
-- The repository contains the Phase 2 and Phase 3 backend, migrations and tests. Frontend and CI implementation remain pending.
+- The repository contains the Phase 2 through Phase 4 backend, migrations and tests. Frontend and CI implementation remain pending.
 
 ## Checkpoint update template
 

@@ -1,10 +1,49 @@
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from types import MappingProxyType
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.contracts import Agent, Contract, Draft
+
+MOCK = "mock/fixture-v1"
+
+
+class Rate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    effective_date: date
+    input_usd_per_million: Decimal = Field(ge=0, max_digits=14, decimal_places=8)
+    output_usd_per_million: Decimal = Field(ge=0, max_digits=14, decimal_places=8)
+
+    def estimate(self, inputs: int, outputs: int) -> Decimal:
+        return (
+            inputs * self.input_usd_per_million + outputs * self.output_usd_per_million
+        ) / 1000000
+
+
+class ModelConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    openai_key: SecretStr | None = None
+    anthropic_key: SecretStr | None = None
+    allowlist: dict[
+        Annotated[str, Field(pattern=r"^(openai|anthropic)/[a-zA-Z0-9._-]+$", max_length=80)],
+        Rate | None,
+    ] = {}
+
+    def key(self, model: str) -> SecretStr | None:
+        if model not in self.allowlist:
+            return None
+        secret = self.openai_key if model.startswith("openai/") else self.anthropic_key
+        if secret and all(33 <= ord(c) <= 126 for c in secret.get_secret_value()):
+            return secret
+        return None
+
+    def available(self) -> list[str]:
+        return [MOCK, *(name for name in self.allowlist if self.key(name))]
 
 
 @dataclass(frozen=True)
@@ -25,7 +64,11 @@ class ProviderRequest:
     @property
     def input_estimate(self) -> int:
         # Byte counts provide deterministic, conservative estimates for the fixture adapter.
-        return sum(len(message.content.encode()) + 8 for message in self.messages)
+        estimate = sum(len(message.content.encode()) + 8 for message in self.messages)
+        if self.model != MOCK:
+            # Include the JSON contract and provider framing in live reservations.
+            estimate += len(json.dumps(self.output_type.model_json_schema()).encode()) + 256
+        return estimate
 
 
 @dataclass(frozen=True)
@@ -33,10 +76,12 @@ class ProviderResult:
     payload: Any
     input_tokens: int | None
     output_tokens: int | None
+    refused: bool = False
 
 
 class ProviderError(Exception):
-    def __init__(self, retryable: bool):
+    def __init__(self, retryable: bool, *, timeout: bool = False):
+        self.timeout = timeout
         super().__init__("model invocation failed")
         self.retryable = retryable
 

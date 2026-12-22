@@ -31,7 +31,12 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     objective: Text
     context: str = Field(default="", max_length=4000)
-    model: Literal["mock/fixture-v1"] = "mock/fixture-v1"
+    model: str = Field(
+        default="mock/fixture-v1",
+        max_length=80,
+        pattern=r"^(mock/fixture-v1|(openai|anthropic)/[a-zA-Z0-9._-]+)$",
+        description="Live selections send objective, context and evidence to the configured provider.",
+    )
 
 
 class SupervisorDecision(Contract):
