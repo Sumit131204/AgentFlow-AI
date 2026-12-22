@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from app.contracts import Agent, Contract, Draft
+from app.contracts import Agent, Contract, Draft, Research, complete_quotes, draft_issues
 
 MOCK = "mock/fixture-v1"
 
@@ -111,7 +111,10 @@ class MockProvider:
     """Deterministic offline adapter using explicit synthetic evidence."""
 
     def invoke(self, request: ProviderRequest) -> ProviderResult:
-        if request.agent == "reviewer":
+        inputs = json.loads(request.messages[-1].content)
+        if inputs.get("grounded"):
+            payload = self.grounded(request.agent, inputs)
+        elif request.agent == "reviewer":
             draft = Draft.model_validate(json.loads(request.messages[-1].content)["writer"])
             claims = [draft.summary, *draft.findings, *draft.analysis, draft.conclusion]
             issues = []
@@ -126,6 +129,51 @@ class MockProvider:
         if output_tokens > request.output_limit:
             raise ProviderError(retryable=False)
         return ProviderResult(payload, request.input_estimate, output_tokens)
+
+    def grounded(self, agent: Agent, inputs: dict[str, Any]) -> dict[str, Any]:
+        if agent == "planner":
+            plan = self.fixture("planner")
+            plan["tasks"][0]["goal"] = "Retrieve only the approved sources."
+            return {**plan, "research_scope": "approved-sources", "requests": inputs["requests"]}
+        if agent == "reviewer":
+            draft = Draft.model_validate(inputs["writer"])
+            evidence = Research.model_validate(inputs["research"])
+            issues = draft_issues(draft, evidence)
+            if any(gap not in draft.limitations for gap in evidence.gaps):
+                issues.append("Include all retrieval gaps in the limitations.")
+            return {"passed": not issues, "issues": list(dict.fromkeys(issues))[:16]}
+        research = inputs["research"]
+        item = research["evidence"][0]
+        quote = next(
+            (
+                q
+                for q in complete_quotes(
+                    item["excerpt"],
+                    item.get("partial_start", False),
+                    item.get("partial_end", False),
+                )
+                if len(q.encode()) <= 240
+            ),
+            None,
+        )
+        finding = {
+            "text": quote or "No concise complete quotation is available.",
+            "citations": [item["id"]],
+            "uncertain": quote is None,
+        }
+        limits = research["gaps"] or ["Limited to the approved source excerpts."]
+        if agent == "analysis":
+            return {"findings": [finding], "limitations": limits}
+        finding = inputs["analysis"]["findings"][0]
+        return {
+            "title": "Evidence report",
+            "summary": finding,
+            "scope": "Approved sources only",
+            "findings": [finding],
+            "analysis": [finding],
+            "limitations": limits,
+            "conclusion": finding,
+        }
 
     def fixture(self, agent: Agent) -> dict[str, Any]:
         if agent == "planner":

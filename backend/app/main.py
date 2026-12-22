@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
-from app.contracts import Limits, RunRequest
+from app.contracts import Limits, RunRequest, Scope
 from app.runtime import Settings
 from app.store import TERMINAL, RunBusy, RunConflict, RunNotFound, Store, postgres_engine
 from app.worker import publish_pending
@@ -39,7 +39,7 @@ def create_app(
             settings = Settings()  # type: ignore[call-arg]
             engine = postgres_engine(settings.database_url.get_secret_value())
             try:
-                api.state.store = Store(engine, settings.models)
+                api.state.store = Store(engine, settings.models, settings.memory.workspace)
                 api.state.limits = settings.limits
                 yield
             finally:
@@ -68,6 +68,8 @@ def create_app(
     @api.post("/api/v1/runs", status_code=202)
     def create_run(body: RunRequest, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
         store: Store = request.app.state.store
+        if body.sources and not background:
+            raise HTTPException(409, "Research requires background approval")
         if body.model not in store.models.available():
             raise HTTPException(422, "Model unavailable")
         clock = workflow.clock if workflow is not None else time.time
@@ -75,6 +77,29 @@ def create_app(
         if background:
             tasks.add_task(dispatch, store, run_id)
         return {"id": run_id, "status": "queued"}
+
+    @api.post("/api/v1/runs/{run_id}/expand", status_code=202)
+    def expand(
+        run_id: UUID, body: Scope, request: Request, tasks: BackgroundTasks
+    ) -> dict[str, Any]:
+        # Keep prior approvals and checkpoint references immutable.
+        try:
+            previous = request.app.state.store.get(str(run_id))
+        except RunNotFound:
+            raise HTTPException(404, "Run not found") from None
+        urls = list(dict.fromkeys(previous.sources + body.sources))
+        if not background or len(urls) > 5 or len(urls) == len(previous.sources):
+            raise HTTPException(409, "Invalid expansion")
+        return create_run(
+            RunRequest(
+                objective=previous.objective,
+                context=previous.context,
+                model=previous.model,
+                sources=urls,
+            ),
+            request,
+            tasks,
+        )
 
     @api.get("/api/v1/runs/{run_id}")
     def get_run(run_id: UUID, request: Request) -> dict[str, Any]:

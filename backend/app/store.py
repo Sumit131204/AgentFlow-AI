@@ -58,6 +58,9 @@ class Run(Base):
     __tablename__ = "runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    sources: Mapped[list[str]] = mapped_column(JSON, default=list)
+    workspace: Mapped[str] = mapped_column(String(64), default="local")
+    tool_log: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     objective: Mapped[str] = mapped_column(Text)
     context: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(String(80))
@@ -78,6 +81,29 @@ class Run(Base):
     active_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     owner_version: Mapped[int] = mapped_column(Integer, default=0)
     event_sequence: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Source(Base):
+    __tablename__ = "research_sources"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
+    workspace: Mapped[str] = mapped_column(String(64))
+    original_url: Mapped[str] = mapped_column(Text)
+    final_url: Mapped[str] = mapped_column(Text)
+    retrieved_at: Mapped[float] = mapped_column(Float)
+    content_type: Mapped[str] = mapped_column(String(32))
+    content: Mapped[str] = mapped_column(Text)
+    digest: Mapped[str] = mapped_column(String(64))
+    redirects: Mapped[int] = mapped_column(Integer)
+
+
+class Chunk(Base):
+    __tablename__ = "research_evidence"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(8), primary_key=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("research_sources.id"))
+    excerpt: Mapped[str] = mapped_column(Text)
+    digest: Mapped[str] = mapped_column(String(64))
 
 
 class Approval(Base):
@@ -174,7 +200,8 @@ def postgres_engine(dsn: str) -> Engine:
 
 
 class Store:
-    def __init__(self, engine: Engine, models: ModelConfig | None = None):
+    def __init__(self, engine: Engine, models: ModelConfig | None = None, workspace: str = "local"):
+        self.workspace = workspace
         self.models = models or ModelConfig()
         self.engine = engine
         self.sessions = sessionmaker(engine, expire_on_commit=False)
@@ -241,6 +268,8 @@ class Store:
         run = Run(
             id=str(uuid4()),
             objective=request.objective,
+            sources=request.sources,
+            workspace=self.workspace,
             context=request.context,
             model=request.model,
             graph_version=1,
@@ -262,7 +291,7 @@ class Store:
 
     def _get(self, session: Session, run_id: str, lock: bool = False) -> Run:
         run = session.get(Run, run_id, with_for_update=lock)
-        if run is None:
+        if run is None or run.workspace != self.workspace:
             raise RunNotFound()
         owner = self.owner.get()
         if lock and owner is not None:
@@ -349,7 +378,11 @@ class Store:
             query = (
                 select(Dispatch)
                 .join(Run)
-                .where(Run.status.in_(RUNNABLE), Dispatch.publish_after <= now)
+                .where(
+                    Run.workspace == self.workspace,
+                    Run.status.in_(RUNNABLE),
+                    Dispatch.publish_after <= now,
+                )
                 .order_by(Dispatch.publish_after)
                 .limit(100)
                 .with_for_update(skip_locked=True, of=Dispatch)
@@ -388,6 +421,12 @@ class Store:
         if status not in RUNNABLE:
             self.stop_clock(run, now)
         if status in TERMINAL:
+            run.tool_log = [
+                {**item, "status": "interrupted", "finished_at": now}
+                if item["status"] == "running"
+                else item
+                for item in run.tool_log
+            ]
             run.finished_at = now
             run.failure_code = code
             pending = session.execute(
@@ -751,6 +790,21 @@ class Store:
                     "by_agent": {agent: aggregate(items) for agent, items in grouped.items()},
                 },
                 **{key: value for key, value in fields(run).items() if key != "owner_version"},
+                "sources_metadata": [
+                    {k: v for k, v in fields(src).items() if k != "content"}
+                    for src in session.scalars(
+                        select(Source).where(
+                            Source.run_id == run.id, Source.workspace == run.workspace
+                        )
+                    )
+                ]
+                if run.sources
+                else [],
+                "evidence": [
+                    fields(c) for c in session.scalars(select(Chunk).where(Chunk.run_id == run.id))
+                ]
+                if run.sources
+                else [],
                 "approval": fields(approval) if approval is not None else None,
                 "steps": [fields(step) for step in steps],
                 "attempts": rows,

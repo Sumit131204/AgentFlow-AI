@@ -18,7 +18,7 @@ def main() -> None:
     smoke.add_argument("--allow-paid", action="store_true", required=True)
     run = commands.add_parser("run", help="Create and execute an offline fixture run")
     run.add_argument("objective")
-    for name in ("execute", "show"):
+    for name in ("execute", "show", "rebuild-memory"):
         command = commands.add_parser(name)
         command.add_argument("run_id")
     args = parser.parse_args()
@@ -61,6 +61,10 @@ def main() -> None:
         if args.command == "run":
             run_id = workflow.create(RunRequest(objective=args.objective), settings.limits)
             print(json.dumps(workflow.execute(run_id), indent=2, default=str))
+        elif args.command == "rebuild-memory":
+            stored = workflow.store.get(args.run_id)
+            workflow.memory.search(workflow.store, stored, 1, rebuild=True)
+            print("Run index rebuilt")
         elif args.command == "execute":
             print(json.dumps(workflow.execute(args.run_id), indent=2, default=str))
         else:

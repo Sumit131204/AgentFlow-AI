@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 from alembic import command
 from app.contracts import Limits
 from app.live import ConfiguredProvider
+from app.memory import Memory, MemorySettings
 from app.providers import ModelConfig
 from app.store import Store, postgres_engine
 from app.workflow import Workflow
@@ -42,6 +43,7 @@ class BrokerSettings(BaseSettings):
 
 class Settings(BrokerSettings):
     database_url: SecretStr
+    memory: MemorySettings = MemorySettings()
     models: ModelConfig = ModelConfig()
     limits: Limits = Limits()
 
@@ -73,10 +75,11 @@ def open_workflow(settings: Settings) -> Iterator[Workflow]:
     try:
         with PostgresSaver.from_conn_string(dsn) as saver:
             yield Workflow(
-                Store(engine, settings.models),
+                Store(engine, settings.models, settings.memory.workspace),
                 saver,
                 ConfiguredProvider(settings.models),
                 checkpoint_connection=saver.conn,
+                memory=Memory(settings.memory),
             )
     finally:
         engine.dispose()

@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 4 passed independent re-verification and was approved for a local commit against baseline 770a8fc. Phase 5 backend work is ready to begin. Phase 1 full-stack and Compose acceptance remain outstanding.
+Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and was approved for a local commit. Phase 6 planning can proceed. The Phase 1 frontend foundation is still needed for frontend implementation, and full-stack and Compose acceptance remain outstanding.
 
 ## Workspace inspection
 
@@ -27,10 +27,49 @@ Phase 4 passed independent re-verification and was approved for a local commit a
 | 2 — Deterministic agent workflow and checkpoints | Complete |
 | 3 — Background lifecycle and human control | Verified and approved at `5a0a62b`; targeted P2 fixes verified locally |
 | 4 — Live model providers, usage and cost accounting | Passed independent re-verification and approved |
-| 5 — Research tools, grounding and semantic memory | Pending |
+| 5 — Research tools, grounding and semantic memory | Passed independent re-verification and approved |
 | 6 — Frontend and report export | Pending |
 | 7 — MVP hardening and release checkpoint | Pending |
 | 8+ — Advanced features | Deferred |
+
+## Phase 5 independent re-verification
+
+**PASS.** All five mandatory roadmap criteria passed. The two P1 findings involving contradictory quotations and decimal truncation and the P2 sensitive HTTP logging finding are resolved. No open findings remain in the reviewed scope.
+
+The independent run passed 11 targeted regressions and 30 additional persisted-evidence checks across 256, 500 and 1,000 character chunks. From backend, `python -m pytest -q --tb=short` passed 156 tests in 27.30 seconds with no skips and one existing Starlette/AnyIO deprecation warning. PostgreSQL 17.9, Redis 7 and ChromaDB 1.1.1 integration passed and all temporary containers stopped cleanly. Ruff lint, formatting (25 files), mypy (20 files) and `git diff --check` passed. All verification commands exited 0.
+
+Live MiniLM, public HTTP/TLS and paid provider checks remain deferred alongside the foundation, Docker and target-machine checks below. Verification used deterministic embeddings and stubbed external requests.
+
+## Phase 5 issue resolution
+
+### P1 numerical grounding follow-up
+
+Fixed-width chunking could turn 1.9 into a factual quotation ending in 1. Earlier tests covered clipped starts only. Evidence loading now checks both boundaries at the exact SQL source offset using the saved chunk size and stable ID. The shared quotation check and mock extraction exclude clipped endings while retaining complete earlier sentences. HTTP extraction backs up to whitespace when its text cap would split a token. Split values are excluded from factual quotes, not reconstructed.
+
+From backend, `python -m pytest tests/test_research.py -q -k numeric --tb=line` initially reproduced two failures with two passing controls (exit 1). The HTTP decimal_cap regression also failed before repair (exit 1). The combined selection `-k "numeric or decimal_cap or qualified_claim or chunk_boundary or query_logging"` on both research and tools modules passed 11 cases (exit 0). With an additional bounded revision test, `python -m pytest -q --tb=short` passed 156 tests without skips in 26.10 seconds (exit 0), including prior grounding and logging regressions. One existing Starlette/AnyIO warning remains. PostgreSQL, Redis and ChromaDB test containers stopped successfully. Ruff check and mypy passed. Ruff format check initially flagged the new test, then passed after formatting. All previously deferred checks remain pending.
+
+### Earlier repairs
+
+- P1. Substring checks allowed a quotation to omit a negation or qualification. Source-backed factual claims now require a complete sentence from each cited excerpt. SQL source context identifies clipped starts. The mock writer selects an intact sentence or signals uncertainty. Tests cover clipped claims, chunk boundaries, bounded revision despite a passing model review, and rejection of a draft altered after review. Sentence matching cannot establish truth or resolve all cross-sentence context.
+- P2. HTTPX logged query values at INFO. Context-local filtering suppresses HTTPX request logs and relevant HTTP core debug traces during research, preserving unrelated logging and the durable tool ledger. Stubbed redirect, success and failure tests use synthetic markers.
+
+From backend, `python -m pytest -q tests/test_research.py tests/test_tools.py -k "qualified_claim or query_logging" --tb=line` failed all five baseline cases (exit 1). The same cases passed after repair, and adding `chunk_boundary` to the selection passed six (exit 0). Final `python -m pytest -q --tb=short` passed 150 tests, no skips, one existing Starlette/AnyIO warning (exit 0). PostgreSQL, Redis and ChromaDB containers stopped successfully. Ruff fixed one test import ordering issue. Ruff check, format check, mypy and git diff --check passed. Previously deferred checks remain pending.
+
+## Phase 5 implementation checkpoint
+
+Migration 0004_research adds scoped run settings, a durable tool ledger, research_sources and research_evidence. Approved source runs use the existing background graph. Requests without sources retain the offline demonstration. A scope expansion starts a new run requiring its own approval. ChromaDB 1.1.1 indexes SQL-backed chunks and finalized reports. The selected optional local Ollama all-minilm:22m model is small enough for CPU use by design. Tests use deterministic 384-dimensional normalized word vectors. See backend/README.md for configuration and rebuild steps.
+
+| Roadmap criterion | Implementation test evidence |
+| --- | --- |
+| Controlled tools | Passed typed dispatch, exact plan binding, private and alternate addresses, DNS pinning, redirects, response limits, malformed content, injection fixture, cancellation and rejection checks. |
+| Grounding | Passed SQL citation resolution and unsupported claim rejection through bounded review. Factual claims require verbatim support. |
+| Semantic memory | Passed real ChromaDB ranking, scoped exclusions, duplicate prevention, index rebuild and embedding failure checks. |
+| Visible bounded failures | Passed partial gaps, terminal retrieval and memory failures and tool budget tests. |
+| Credential-free pipeline | Passed API submission through report retrieval with real ChromaDB and a separate PostgreSQL checkpoint restart test. |
+
+From backend, `python -m pytest -q tests/test_tools.py --tb=line` passed 55 cases. The initial Chroma research suite passed 4 tests. The initial full run passed 139 tests. After additional approval and workspace changes, `python -m pytest -q tests/test_research.py -k "cancel or scope_changed" --tb=short` passed 2 tests. Final `python -m pytest -q --tb=short` passed 142 tests with no skips in 26.08 seconds, one existing Starlette/AnyIO warning. Temporary PostgreSQL 17.9, Redis 7 and ChromaDB containers stopped successfully. Ruff check, Ruff format check (25 files) and mypy (20 files) passed.
+
+No known blocker to independent review. Live public retrieval was stubbed, and MiniLM weights were neither downloaded nor exercised. Live embedding relevance, CPU/memory use and actual TLS interoperability remain unverified. Preserve optional live provider checks, Phase 1 frontend, health, CI, Compose and restart requirements, Docker runner shutdown verification and outstanding performance measurements.
 
 ## Phase 4 independent re-verification
 
@@ -212,10 +251,10 @@ The PostgreSQL checkpoint integration test passed again using a temporary passwo
 ## Pending decisions and verification
 
 - Phase 2 direct backend dependency versions and PostgreSQL checkpoint integration have been tested. Full-stack dependency versions and provider-specific capabilities remain pending.
-- Select the initial live embedding model and HTTP retrieval limits in their respective phases.
+- Validate the selected local embedding model and retrieval limits on the target machine.
 - Validate recovery behavior, runtime memory and performance targets on the actual local stack. These have not been measured yet.
 - Confirm an open-source license before release.
-- The repository contains the Phase 2 through Phase 4 backend, migrations and tests. Frontend and CI implementation remain pending.
+- The repository contains the Phase 2 through Phase 5 backend, migrations and tests. Frontend and CI implementation remain pending.
 
 ## Checkpoint update template
 

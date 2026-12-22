@@ -1,6 +1,9 @@
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.tools import ToolCall, call_for
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Agent = Literal["supervisor", "planner", "research", "analysis", "writer", "reviewer"]
@@ -17,6 +20,10 @@ class Contract(BaseModel):
 
 class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    max_tools: int = Field(default=12, ge=1, le=12)
+    tool_timeout: float = Field(default=20, gt=0, le=30)
+    chunk_size: int = Field(default=500, ge=256, le=1000)
+    top_k: int = Field(default=3, ge=1, le=5)
     max_steps: int = Field(default=24, ge=1, le=24)
     max_calls: int = Field(default=16, ge=1, le=16)
     max_tokens: int = Field(default=40000, ge=1, le=40000)
@@ -27,7 +34,19 @@ class Limits(BaseModel):
     max_output_tokens: int = Field(default=2048, ge=1, le=2048)
 
 
-class RunRequest(BaseModel):
+class Scope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sources: list[str] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def check_sources(self) -> "Scope":
+        for url in self.sources:
+            call_for(url)
+        self.sources = list(dict.fromkeys(self.sources))
+        return self
+
+
+class RunRequest(Scope):
     model_config = ConfigDict(extra="forbid")
     objective: Text
     context: str = Field(default="", max_length=4000)
@@ -51,7 +70,8 @@ class Task(Contract):
 
 class Plan(Contract):
     tasks: list[Task] = Field(min_length=4, max_length=4)
-    research_scope: Literal["local-fixtures"]
+    research_scope: Literal["local-fixtures", "approved-sources"]
+    requests: list[ToolCall] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def validate_order(self) -> "Plan":
@@ -61,8 +81,10 @@ class Plan(Contract):
 
 
 class Evidence(Contract):
+    partial_start: bool = False
+    partial_end: bool = False
     id: Annotated[str, StringConstraints(pattern=r"^E[1-9][0-9]{0,3}$")]
-    source: Literal["fixture://workflow-sample"]
+    source: Text
     title: Text
     excerpt: Text
 
@@ -120,6 +142,18 @@ OUTPUT_TYPES: dict[Agent, type[Contract]] = {
 }
 
 
+def complete_quotes(
+    excerpt: str, partial_start: bool = False, partial_end: bool = False
+) -> list[str]:
+    """Keep sentence qualifiers intact. A clipped fragment cannot establish a fact."""
+    parts = re.split(r"(?<=[.!?])\s+", excerpt)
+    return [
+        part
+        for part in parts[int(partial_start) : len(parts) - int(partial_end)]
+        if part.endswith((".", "!", "?")) and len(part) >= 8
+    ]
+
+
 def citation_issues(findings: list[Finding], research: Research) -> list[str]:
     ids = {evidence.id for evidence in research.evidence}
     issues = []
@@ -129,6 +163,19 @@ def citation_issues(findings: list[Finding], research: Research) -> list[str]:
         issues.append("A citation does not resolve to recorded evidence.")
     if not any(finding.citations for finding in findings):
         issues.append("The output contains no cited evidence.")
+    excerpts = {
+        item.id: complete_quotes(item.excerpt, item.partial_start, item.partial_end)
+        for item in research.evidence
+        if item.source != "fixture://workflow-sample"
+    }
+    if excerpts:
+        for claim in findings:
+            if not claim.uncertain and any(
+                claim.text not in excerpts.get(ref, []) for ref in claim.citations
+            ):
+                issues.append(
+                    "Quote a complete sentence including qualifications or mark the claim uncertain."
+                )
     return issues
 
 
@@ -178,7 +225,7 @@ def render_report(draft: Draft, research: Research, objective: str) -> str:
         "",
         "## References",
         *[
-            f"- [{item.id}] {markdown_text(item.title)} ({item.source})"
+            f"- [{item.id}] {markdown_text(item.title)} ({markdown_text(item.source) if item.source.startswith('http') else item.source})"
             for item in research.evidence
             if item.id in cited
         ],
