@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    func,
     select,
     text,
 )
@@ -261,7 +262,12 @@ class Store:
             self.owner.reset(token)
 
     def create(
-        self, request: RunRequest, limits: Limits, now: float, background: bool = False
+        self,
+        request: RunRequest,
+        limits: Limits,
+        now: float,
+        background: bool = False,
+        retry_of: str | None = None,
     ) -> Run:
         if request.model not in self.models.available():
             raise WorkflowFailure("model_unavailable")
@@ -286,8 +292,34 @@ class Store:
             session.flush()
             if background:
                 self.schedule(session, run, now)
-                self.event(session, run, now, "run_queued")
+                self.event(
+                    session, run, now, "run_queued", **({"retry_of": retry_of} if retry_of else {})
+                )
         return run
+
+    def history(self, page: int, size: int) -> dict[str, Any]:
+        latest = (
+            select(func.max(RunEvent.timestamp)).where(RunEvent.run_id == Run.id).scalar_subquery()
+        )
+        query = (
+            select(
+                Run.id,
+                Run.objective,
+                Run.status,
+                Run.model,
+                Run.created_at,
+                func.coalesce(latest, Run.finished_at, Run.started_at, Run.created_at).label(
+                    "updated_at"
+                ),
+            )
+            .where(Run.workspace == self.workspace)
+            .order_by(Run.created_at.desc(), Run.id.desc())
+            .offset((page - 1) * size)
+            .limit(size + 1)
+        )
+        with self.sessions() as session:
+            rows = session.execute(query).mappings().all()
+            return {"items": [dict(row) for row in rows[:size]], "has_more": len(rows) > size}
 
     def _get(self, session: Session, run_id: str, lock: bool = False) -> Run:
         run = session.get(Run, run_id, with_for_update=lock)

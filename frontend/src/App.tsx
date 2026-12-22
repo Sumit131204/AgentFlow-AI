@@ -1,31 +1,45 @@
-import { useEffect, useState } from "react";
-const messages = {
-  checking: "Checking connection…",
-  ready: "API and database connected",
-  offline: "Unable to confirm API and database connection",
-};
-export function App() {
-  const [status, setStatus] = useState<keyof typeof messages>("checking");
+import {
+  useEffect,
+  useState,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import {
+  Layers,
+  History,
+  Plus,
+  PanelLeft,
+  ChevronRight,
+  RotateCw,
+  Monitor,
+  X,
+} from "lucide-react";
+import { History as Runs } from "./History";
+import { Details } from "./Details";
+import { NewRun } from "./NewRun";
+function Connection({ ready }: { ready: () => void }) {
+  const [status, change] = useState("checking");
   useEffect(() => {
     if (status !== "checking") return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const c = new AbortController();
+    const timer = setTimeout(() => c.abort(), 5000);
     let active = true;
     async function check() {
       try {
         const response = await fetch("/health/ready", {
-          signal: controller.signal,
+          signal: c.signal,
           cache: "no-store",
         });
         const data = await response.json();
-        if (active)
-          setStatus(
-            response.ok && data.status === "ok" && data.database === "ok"
-              ? "ready"
-              : "offline",
-          );
+        if (!response.ok || data.status !== "ok" || data.database !== "ok")
+          throw Error();
+        if (active) {
+          change("ready");
+          ready();
+        }
       } catch {
-        if (active) setStatus("offline");
+        if (active) change("offline");
       } finally {
         clearTimeout(timer);
       }
@@ -33,34 +47,174 @@ export function App() {
     void check();
     return () => {
       active = false;
-      controller.abort();
+      c.abort();
       clearTimeout(timer);
     };
-  }, [status]);
+  }, [status, ready]);
   return (
-    <main className="grid min-h-screen place-items-center bg-slate-950 p-6 text-slate-100">
-      <section className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-8 shadow-xl">
-        <p className="font-mono text-xs tracking-widest text-teal-300">
-          LOCAL WORKSPACE
-        </p>
-        <h1 className="mt-2 text-3xl font-semibold">AgentFlow AI</h1>
-        <p
-          role="status"
-          className="my-6 flex items-center gap-3 text-slate-200"
-        >
-          <span
-            className={`size-2.5 shrink-0 rounded-full ${status === "ready" ? "bg-teal-300" : status === "offline" ? "bg-amber-400" : "bg-slate-400"}`}
-          />
-          {messages[status]}
-        </p>
-        <button
-          className="cursor-pointer rounded-lg bg-teal-300 px-4 py-2 font-medium text-slate-950 hover:bg-teal-200 disabled:opacity-50"
-          disabled={status === "checking"}
-          onClick={() => setStatus("checking")}
-        >
-          Check again
-        </button>
-      </section>
-    </main>
+    <div className="connection">
+      <span role="status" className={status}>
+        <i />
+        {status === "checking"
+          ? "Checking connection…"
+          : status === "ready"
+            ? "API and database connected"
+            : "Unable to confirm API and database connection"}
+      </span>
+      <button
+        className="icon"
+        title="Check again"
+        aria-label="Check again"
+        disabled={status === "checking"}
+        onClick={() => change("checking")}
+      >
+        <RotateCw />
+      </button>
+    </div>
+  );
+}
+function useRoute() {
+  const [route, set] = useState(location.hash || "#/new");
+  useEffect(() => {
+    const update = () => {
+      set(location.hash || "#/new");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  return route;
+}
+export function App() {
+  const route = useRoute();
+  const [loaded, enable] = useState(false);
+  const [media] = useState(() => window.matchMedia?.("(max-width: 800px)"));
+  const [mobile, setMobile] = useState(media?.matches ?? false);
+  const [collapsed, toggle] = useState(mobile);
+  const drawerOpen = mobile && !collapsed;
+  const opener = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (!media) return;
+    const resize = () => {
+      setMobile(media.matches);
+      toggle(media.matches);
+    };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, [media]);
+  useLayoutEffect(() => {
+    if (drawerOpen)
+      sidebar.current?.querySelector<HTMLAnchorElement>("nav a")?.focus();
+    else if (wasOpen.current) opener.current?.focus();
+    wasOpen.current = drawerOpen;
+  }, [drawerOpen]);
+  const ready = useCallback(() => enable(true), []);
+  const history = route.startsWith("#/history");
+  const id = route.match(/^#\/runs\/([a-f0-9-]{36})$/)?.[1];
+  const close = () => {
+    if (drawerOpen) toggle(true);
+  };
+  return (
+    <div className={"shell " + (collapsed ? "collapsed" : "")}>
+      <aside
+        id="sidebar"
+        ref={sidebar}
+        role={drawerOpen ? "dialog" : undefined}
+        aria-modal={drawerOpen || undefined}
+        aria-label="Workspace navigation"
+        onKeyDown={(e) => {
+          if (!drawerOpen) return;
+          if (e.key === "Escape") close();
+          if (e.key !== "Tab") return;
+          const items =
+            e.currentTarget.querySelectorAll<HTMLElement>("a[href],button");
+          const first = items[0],
+            last = items[items.length - 1];
+          if (e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
+        }}
+      >
+        <a href="#/new" className="brand" onClick={close}>
+          <span>
+            <Layers />
+          </span>
+          AgentFlow <b>AI</b>
+        </a>
+        {drawerOpen && (
+          <button
+            className="icon absolute right-2 top-5"
+            aria-label="Close navigation"
+            onClick={close}
+          >
+            <X />
+          </button>
+        )}
+        <div className="eyebrow">Workspace</div>
+        <nav>
+          <a
+            href="#/new"
+            aria-current={!id && !history ? "page" : undefined}
+            onClick={close}
+          >
+            <Plus />
+            New workflow
+          </a>
+          <a
+            href="#/history"
+            aria-current={history || id ? "page" : undefined}
+            onClick={close}
+          >
+            <History />
+            Run history
+          </a>
+        </nav>
+        <div className="local">
+          <Monitor />
+          Local workspace
+        </div>
+      </aside>
+      {drawerOpen && (
+        <div className="scrim" aria-hidden="true" onClick={close} />
+      )}
+      <div className="stage" inert={drawerOpen}>
+        <header>
+          <button
+            ref={opener}
+            className="icon"
+            aria-label="Toggle navigation"
+            aria-controls="sidebar"
+            aria-expanded={!collapsed}
+            onClick={() => toggle(!collapsed)}
+          >
+            <PanelLeft />
+          </button>
+          <span className="crumb">
+            Workspace <ChevronRight />
+          </span>
+          {id ? "Run details" : history ? "Run history" : "New workflow"}
+          <Connection ready={ready} />
+        </header>
+        <main key={route}>
+          {loaded ? (
+            id ? (
+              <Details id={id} />
+            ) : history ? (
+              <Runs page={Math.max(1, Number(route.split("/")[2]) || 1)} />
+            ) : (
+              <NewRun />
+            )
+          ) : (
+            <p>
+              Waiting for the API and database. Use Check again after starting
+              the services.
+            </p>
+          )}
+        </main>
+      </div>
+    </div>
   );
 }

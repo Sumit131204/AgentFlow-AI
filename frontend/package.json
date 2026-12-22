@@ -10,16 +10,20 @@
     "format": "prettier --check src vite.config.ts index.html"
   },
   "dependencies": {
+    "lucide-react": "^1.95.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10.17.0",
     "jsdom": "^27",
+    "playwright": "^1.66.1",
     "prettier": "^3",
     "tailwindcss": "^4.1",
     "typescript": "~5.9.3",

@@ -6,11 +6,12 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.contracts import Limits, RunRequest, Scope
+from app.reports import validated_report
 from app.runtime import Settings
 from app.store import TERMINAL, RunBusy, RunConflict, RunNotFound, Store, postgres_engine
 from app.worker import publish_pending
@@ -80,15 +81,70 @@ def create_app(
             for name in store.models.available()
         ]
 
+    @api.get("/api/v1/runs")
+    def history(
+        request: Request,
+        page: Annotated[int, Query(ge=1, le=10000000)] = 1,
+        size: Annotated[int, Query(ge=1, le=50)] = 10,
+    ) -> dict[str, Any]:
+        store: Store = request.app.state.store
+        return store.history(page, size)
+
+    @api.get("/api/v1/runs/{run_id}/report")
+    def report(run_id: UUID, request: Request) -> dict[str, Any]:
+        try:
+            return validated_report(request.app.state.store, str(run_id))
+        except RunNotFound:
+            raise HTTPException(404, "Run not found") from None
+        except RunConflict:
+            raise HTTPException(409, "No validated final report available") from None
+
+    @api.get("/api/v1/runs/{run_id}/report/export")
+    def export(run_id: UUID, request: Request) -> Response:
+        return Response(
+            report(run_id, request)["report"],
+            media_type="text/markdown",
+            headers={
+                "Content-Disposition": f'attachment; filename="agentflow-{run_id}.md"',
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
     @api.post("/api/v1/runs", status_code=202)
     def create_run(body: RunRequest, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        return enqueue(body, request, tasks)
+
+    @api.post("/api/v1/runs/{run_id}/retry", status_code=202)
+    def retry(run_id: UUID, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        try:
+            previous = request.app.state.store.get(str(run_id))
+        except RunNotFound:
+            raise HTTPException(404, "Run not found") from None
+        if not background or previous.status not in ("failed", "cancelled"):
+            raise HTTPException(409, "Only failed or cancelled runs can be retried")
+        return enqueue(
+            RunRequest(
+                objective=previous.objective,
+                context=previous.context,
+                sources=previous.sources,
+                model=previous.model,
+            ),
+            request,
+            tasks,
+            previous.id,
+        )
+
+    def enqueue(
+        body: RunRequest, request: Request, tasks: BackgroundTasks, retry_of: str | None = None
+    ) -> dict[str, Any]:
         store: Store = request.app.state.store
         if body.sources and not background:
             raise HTTPException(409, "Research requires background approval")
         if body.model not in store.models.available():
             raise HTTPException(422, "Model unavailable")
         clock = workflow.clock if workflow is not None else time.time
-        run_id = store.create(body, request.app.state.limits, clock(), background).id
+        run_id = store.create(body, request.app.state.limits, clock(), background, retry_of).id
         if background:
             tasks.add_task(dispatch, store, run_id)
         return {"id": run_id, "status": "queued"}

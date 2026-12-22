@@ -186,6 +186,10 @@ def draft_issues(draft: Draft, research: Research) -> list[str]:
 
 
 def render_report(draft: Draft, research: Research, objective: str) -> str:
+    return "\n".join(report_lines(draft, research, objective))
+
+
+def report_lines(draft: Draft, research: Research, objective: str) -> list[str]:
     def markdown_text(value: str) -> str:
         # The development report is plain text plus application-generated Markdown.
         value = " ".join(value.split())
@@ -201,7 +205,7 @@ def render_report(draft: Draft, research: Research, objective: str) -> str:
         for item in [draft.summary, *draft.findings, *draft.analysis, draft.conclusion]
         for ref in item.citations
     }
-    lines = [
+    return [
         f"# {markdown_text(draft.title)}",
         "",
         "## Executive summary",
@@ -231,4 +235,3 @@ def render_report(draft: Draft, research: Research, objective: str) -> str:
         ],
         "",
     ]
-    return "\n".join(lines)

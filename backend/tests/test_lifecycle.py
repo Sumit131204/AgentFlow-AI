@@ -196,3 +196,87 @@ def test_recovery_before_checkpoint(lifecycle: tuple[Store, list[float], InMemor
     store.decide_approval(run_id, approval["id"], "approve", now[0])
     result: dict[str, Any] = resumed.execute(run_id, 2)
     assert result["status"] == "completed" and len(calls) == 5
+
+
+def test_history_and_linked_retry(lifecycle: tuple[Store, list[float], InMemorySaver]) -> None:
+    store, now, saver = lifecycle
+    workflow = Workflow(store, saver, MockProvider(), clock=lambda: now[0])
+    root = "/api/v1/runs"
+    with TestClient(create_app(workflow, publisher=lambda *_: None)) as client:
+        assert client.get(root).json() == {"items": [], "has_more": False}
+        ids = [client.post(root, json={"objective": f"Task {i}"}).json()["id"] for i in range(3)]
+        Store(store.engine, workspace="other").create(
+            RunRequest(objective="private"), Limits(), 2000
+        )
+        pages = [client.get(root + f"?size=2&page={n}").json() for n in [1, 2]]
+        assert [item["id"] for page in pages for item in page["items"]] == sorted(ids, reverse=True)
+        assert pages[0]["has_more"] and not pages[1]["has_more"]
+        assert client.get(root + "?size=51").status_code == 422
+        path = root + "/" + ids[0]
+        assert client.post(path + "/retry").status_code == 409
+        assert client.get(path + "/report/export").status_code == 409
+        now[0] += 10
+        client.post(path + "/cancel")
+        assert client.get(path + "/report/export").status_code == 409
+        child = client.post(path + "/retry").json()["id"]
+        assert store.events(child, 0)[0]["retry_of"] == ids[0]
+        assert client.get(path).json()["status"] == "cancelled"
+        updated = client.get(root).json()["items"]
+        assert next(r["updated_at"] for r in updated if r["id"] == ids[0]) == now[0]
+        store.finish(ids[1], now[0], None, "test_failure")
+        assert store.get(ids[1]).status == "failed"
+        assert client.get(root + "/" + ids[1] + "/report/export").status_code == 409
+
+
+def test_report_integrity(lifecycle: tuple[Store, list[float], InMemorySaver]) -> None:
+    from app.store import Run, Step
+
+    store, now, saver = lifecycle
+    workflow = Workflow(store, saver, MockProvider(), clock=lambda: now[0])
+    with TestClient(create_app(workflow)) as client:
+        run_id = client.post("/api/v1/runs", json={"objective": "Sample Ω"}).json()["id"]
+        path = f"/api/v1/runs/{run_id}"
+        assert client.get(f"/api/v1/runs/{uuid4()}/report").status_code == 404
+        assert client.get("/api/v1/runs/invalid/report").status_code == 422
+        assert client.get(path + "/report").status_code == 409
+        client.post(path + "/execute")
+        data = client.get(path).json()
+        report = client.get(path + "/report").json()
+        export = client.get(path + "/report/export")
+        assert export.content == data["report"].encode() == report["report"].encode()
+        assert export.headers["content-type"].startswith("text/markdown")
+        assert (
+            export.headers["content-disposition"] == f'attachment; filename="agentflow-{run_id}.md"'
+        )
+        assert report["review"]["passed"] and report["citations"]
+        for ref in report["citations"]:
+            assert f"[{ref}]" in report["report"] and ref in {r["id"] for r in report["evidence"]}
+        with store.sessions.begin() as session:
+            row = session.get(Run, run_id)
+            assert row
+            row.background = True
+        assert client.get(path + "/report/export").status_code == 409
+        with store.sessions.begin() as session:
+            row = session.get(Run, run_id)
+            assert row
+            row.background = False
+            row.report = None
+        assert client.get(path + "/report").status_code == 409
+        assert client.get(path + "/report/export").status_code == 409
+        with store.sessions.begin() as session:
+            row = session.get(Run, run_id)
+            assert row
+            row.report = data["report"] + "[E999]"
+        assert client.get(path + "/report/export").status_code == 409
+        with store.sessions.begin() as session:
+            row = session.get(Run, run_id)
+            assert row
+            row.report = data["report"]
+            ordinal = next(s["ordinal"] for s in data["steps"] if s["agent"] == "reviewer")
+            review = session.get(Step, (run_id, ordinal))
+            assert review
+            review.output = {"passed": False, "issues": ["Failed review"]}
+        assert client.get(path + "/report/export").status_code == 409
+        assert any(
+            s["output"].get("issues") == ["Failed review"] for s in client.get(path).json()["steps"]
+        )

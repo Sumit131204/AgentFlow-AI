@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and was approved for a local commit. Phase 1 foundation acceptance passed locally on 2026-12-22. Phase 6 is ready to begin and has not started. Earlier foundation gaps below are historical.
+Phase 6 passed all four roadmap criteria and is approved for a local commit. Independent re-verification against `ecbf532` closed P2-01 (quiet SSE recovery) and P2-02 (mobile keyboard focus). All 13 frontend tests passed after the fixes. The 160 passing backend tests remain applicable to the unchanged backend. Phase 7 is ready to begin and has not started.
 
 ## Workspace inspection
 
@@ -28,9 +28,57 @@ Phase 5 passed independent re-verification against Phase 4 baseline f09daa5 and 
 | 3 — Background lifecycle and human control | Verified and approved at `5a0a62b`; targeted P2 fixes verified locally |
 | 4 — Live model providers, usage and cost accounting | Passed independent re-verification and approved |
 | 5 — Research tools, grounding and semantic memory | Passed independent re-verification and approved |
-| 6 — Frontend and report export | Pending |
+| 6 — Frontend and report export | PASS after independent re-verification, both P2 findings closed |
 | 7 — MVP hardening and release checkpoint | Pending |
 | 8+ — Advanced features | Deferred |
+
+## Phase 6 targeted independent re-verification, 2026-12-22
+
+**PASS.** Reviewed the working tree, including the untracked hook and regression tests. No staged changes or new Phase 6 findings.
+
+- **P2-01 closed.** The reconnect callback now schedules a debounced snapshot even without events. The regression keeps the error visible until the response succeeds. In Chrome, stopping and restarting the API with the worker stopped reproduced the failed snapshot. SSE resumed from cursor 1 after the original 0. A fresh HTTP 200 cleared the alert while the queued sequence remained unchanged. Starting the worker and approving the mock plan produced a completed run with 30 contiguous, unique events and an available download.
+- **P2-02 closed.** At 390 px, Enter moved focus into the mobile drawer, Tab and Shift+Tab stayed inside and programmatic focus on the inert background failed. Escape, close button, scrim and navigation link restored opener focus. Resizing to 1200 px released the background and returning to mobile closed the drawer.
+- Exit 0 for the Chrome/Playwright check on isolated ports 15166 and 18166, Compose cleanup, `npm test -- App.test useRun.test --reporter=dot` (6 passed), `npm test -- Details NewRun Report --reporter=dot` (7 passed), ESLint on the four repair files, `tsc` and `git diff --check`. No skipped tests. Both frontend groups ran because the shell and run hook are shared.
+- All four roadmap criteria remain satisfied. Reused prior byte-for-byte export, negative controls, persistence and 160-test backend evidence, plus the successful post-repair production build. No backend or API changes since those checks. The Phase 7 deferrals below remain open.
+
+## Phase 6 targeted P2 repairs, 2026-12-22
+
+- **P2-01 resolved locally.** The SSE connection callback only set Live. After a failed disconnect snapshot, heartbeats alone never triggered another read. The earlier replay test always delivered events. `frontend/src/useRun.ts` now schedules a snapshot on automatic reconnection through the existing event debounce. Only a successful snapshot clears the error. Replay cursors, request cancellation and retry limits are unchanged.
+- **P2-02 resolved locally.** The mobile scrim blocked pointer access but the opener retained focus and the page remained tabbable. The earlier layout check covered overflow only. `frontend/src/App.tsx` now focuses navigation on open, makes the background inert, wraps Tab in both directions, restores focus on dismissal and tracks the mobile breakpoint.
+- Before fixes, the two new Vitest cases in `useRun.test.ts` and `App.test.tsx` failed as expected (exit 1, four unrelated tests filtered). The two affected files then passed all 6 tests. Full `npm test` passed 13 tests in 5 files. `npm run lint`, `npm run format`, `npm run build` and backend `python -m pytest -q tests/test_lifecycle.py` (9 passed) exited 0. Existing Lucide directive and Starlette/AnyIO warnings remain.
+- Targeted Playwright with Chrome on isolated loopback ports 15166 and 18166 exited 0. At 390 px, Enter, forward/reverse Tab wrapping, Escape, close button, scrim, restored focus and resizing passed. Stopping the API while queued reproduced the failed snapshot. After restart a fresh HTTP 200 cleared the banner with no new events. Starting the worker and approving the plan completed the mock workflow with 30 unique contiguous events. Disposable services and volumes removed. No backend code, API contracts or Phase 7 deferrals changed.
+
+## Phase 6 independent verification, 2026-12-22
+
+**PASS for all four mandatory roadmap criteria.** Ready for a local commit subject to authorization. Reviewed the working tree against `ecbf532`, including new files. No staged changes, P0/P1 findings or exposed credentials identified in scope. Review only, no fixes made.
+
+1. **PASS — browser workflow.** Playwright ran installed Chrome against an isolated PostgreSQL, Redis, ChromaDB, API and worker stack. The browser selected mock/fixture-v1, submitted fixture://solar, approved the plan, followed execution, opened citation E1 and downloaded Markdown matching the persisted report byte for byte. Separate checks observed HTTP 202 and rejected blank objectives, invalid models, unsafe sources, invalid IDs and pagination bounds with 422. The isolated model list contained only the mock and no credentials.
+2. **PASS — controls and persistence.** Chrome verified rejection, queued pause/resume, cancellation, linked retry, history and detail reload. Independent terminal pause/resume requests returned 409 without changing status or sequence. Failed and cancelled exports returned 409. With worker and Beat stopped, a separate API-created workflow used Store.start and begin_attempt to hold a real planner attempt. Chrome showed unknown usage, running with a pending pause across reload, then pending cancellation until Store.boundary confirmed cancellation. The first harness exited 1 on the expected RunSuspended signal. The corrected harness caught that signal and exited 0. No horizontal overflow on the checked details page at 390, 768 or 1280 px.
+3. **PASS — SSE recovery.** Actual API interruption and nonzero replay restored the completed snapshot with 30 unique contiguous events. A second interruption on a quiet queued run restored Live with the correct status but retained an error banner (P2 below).
+4. **PASS — automated coverage.** Backend `python -m pytest -q --tb=short` passed 160 with no skips on separate disposable services, including API eligibility, invalid persisted reports and citation checks. One existing Starlette/AnyIO warning. Ruff check, Ruff format --check and mypy on app and tests passed (21 files). Frontend `npm test` passed 11 in 5 files including disclosure, pending controls, replay, stale snapshots, missing pricing, unsafe links and HTML. `npm run build` passed TypeScript and Vite with two ignored Lucide use-client directives. `npm run format`, `npm run lint` and `git diff --check` passed. All final checks exited 0.
+
+Default Compose startup exited 1 because port 8000 was occupied. The existing stack was left alone. A disposable project with API port 18106 and a clean frontend copy with Vite port 15176 and matching proxy passed Compose startup, npm ci and `node acceptance.mjs` (exit 0 each). Review screenshots remain under `.cache/phase6-review-d23e/`. Test containers and volumes were removed. No paid calls.
+
+### Original findings (repairs recorded above)
+
+- **P2 — frontend/src/useRun.ts:89–117.** Stop the API on a queued run until the snapshot refresh fails, then restore it without new events. Chrome displayed Live and Queued alongside a stale request failure. Refresh on successful reconnect and clear the error only after a successful snapshot. Test idle recovery with no replay payload.
+- **P2 — frontend/src/App.tsx:95–151 and frontend/src/style.css:364–378.** At 390 px open the navigation with Enter and press Tab. Focus lands on Check again beneath the scrim. Move focus into the drawer, keep the background inert while open on mobile and restore focus on close. Add keyboard coverage.
+
+All existing Phase 7 deferrals below remain open.
+
+## Phase 6 implementation evidence, 2026-12-22
+
+Completed checkpoints A–F. The local React workspace now supports validated submission and provider disclosure, paginated history, run details, scope expansion, plan decisions, controls and linked retries, SSE timeline, per-attempt and aggregate accounting, review diagnostics, source evidence and Markdown download.
+
+- Added workspace-scoped GET /api/v1/runs, GET /api/v1/runs/{id}/report and GET /api/v1/runs/{id}/report/export. POST /api/v1/runs/{id}/retry records the link on the new queued event. No migration. Reused the existing store, workflow, citation checks and approval contracts.
+- Hash navigation and typed fetch clients use the Vite same-origin proxy. A separate SSE cursor and bounded reconnects preserve replay across snapshot refreshes. The viewer renders the writer's restricted Markdown as React text and validates citation targets. Lucide provides icons. React Testing Library and its DOM peer support component tests. Playwright drives installed Chrome.
+- Browser criterion 1 passed locally. On an isolated Linux Compose stack, `node acceptance.mjs` submitted a mock workflow with fixture://solar, approved the plan, observed execution, resolved E1 and compared downloaded Markdown bytes with the persisted report. The run and history survived reload.
+- Criterion 2 passed locally. Chrome verified rejection, queued pause, resume, confirmed cancellation and linked retry with a temporarily stopped worker. Vitest covered pending intents, conflicts and terminal restrictions.
+- Criterion 3 passed locally. An actual API restart during approval forced replay from a nonzero cursor. Chrome found all 30 event sequences contiguous and unique. The initial test missed reconnect during a blocking restart. The test now observes replay before starting an asynchronous restart. A separate browser run exposed draft loss during navigation to the default hash. Normalizing the initial route fixed it and a regression test covers it.
+- Criterion 4 passed locally. `python -m pytest -q --tb=short` passed 160 tests with real disposable PostgreSQL, Redis and ChromaDB, no skips and one existing Starlette/AnyIO deprecation warning. After adding further missing-report and approval assertions, `python -m pytest -q tests/test_lifecycle.py` passed all 9. Ruff lint, formatting and mypy passed on 21 files. Frontend `npm test` passed 11 tests across 5 files. Format, ESLint, TypeScript and Vite build passed. Vite ignored two Lucide use-client directives. Final checks exited 0.
+- Browser screenshots are local under `.cache/phase6/` (submission, approval, report, history and mobile). The disposable stack and volumes were removed. See README for reproduction. No provider charges or external research requests.
+
+Phase 7 retains the P3 ChromaDB HTTP readiness improvement, hosted CI, dependency warnings, live MiniLM and retrieval/TLS interoperability, optional live provider verification, target-machine resource, latency and recovery measurements, and release licensing checks.
 
 ## Phase 5 independent re-verification
 

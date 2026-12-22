@@ -88,18 +88,26 @@ Proposed API surface uses `/api/v1` for application contracts. Confirm detailed 
 | Method and path | Purpose |
 | --- | --- |
 | `POST /runs` | Validate objective, source scope and provider/model selection. Persist a run and dispatch record, returning HTTP 202 and a run ID. |
-| `GET /runs` | Paginated task history with status and timestamps. |
+| `GET /runs` | Workspace history ordered by descending creation time and ID. One-based page and size 1–50, returning items and has_more. |
 | `GET /runs/{run_id}` | Run status, plan, pending approval/control, usage summary and report metadata. |
 | `GET /runs/{run_id}/events` | SSE stream with sequence-based replay from the last observed event ID. |
 | `POST /runs/{run_id}/approvals/{approval_id}/decision` | Approve or reject a specific persisted request. |
 | `POST /runs/{run_id}/pause` | Request a pause at a safe boundary. |
 | `POST /runs/{run_id}/resume` | Schedule continuation from a paused checkpoint. |
 | `POST /runs/{run_id}/cancel` | Request terminal cancellation of any nonterminal run. |
+| `POST /runs/{run_id}/retry` | Create a new run from failed or cancelled inputs. Its first queued event carries retry_of. |
+| `POST /runs/{run_id}/expand` | Create a separate run for a larger set of permitted URLs with fresh plan approval. |
 | `GET /runs/{run_id}/report` | Retrieve a completed Markdown report with review and citation metadata. |
 | `GET /runs/{run_id}/report/export` | Download the validated Markdown report for a completed run. |
 | `GET /models` | List configured provider/model combinations and capabilities with no secrets. |
 
 State transitions follow the specification. Validate every control against the current persisted state and approval/request version. Return explicit conflict errors for invalid or stale transitions. Repeated identical decisions and already-applied control requests should be idempotent. The event stream exposes only safe operational metadata, with report and task content retrieved through their intended API resources.
+
+### Local browser client
+
+Hash routes select submission, history or one persisted run. The React client fetches the authoritative snapshot and reads numbered SSE events with a separate replay cursor. It rejects gaps, ignores duplicate sequences and refetches state after interruptions and control requests. Five bounded reconnect attempts precede manual reconnection. A terminal snapshot alone does not end replay until all its events are displayed.
+
+Report retrieval and export share a read-only eligibility check over the persisted approval, review, draft, evidence and exact Markdown lines. The response body for export comes from the stored report. The viewer interprets only the writer's headings, lists, escaped text and verified citation IDs. Explicit HTTP(S) source links are separate from the report body.
 
 ### Task submission and progress flow
 

@@ -1,4 +1,4 @@
-# AgentFlow AI local foundation
+# AgentFlow AI local research workspace
 
 Use Docker with Linux containers and modern Compose v2 supporting `--wait`, Node 22.19.0 and npm 10.9.3. Allow loopback ports 8000 and 5173 and network access for initial package and image downloads. Python 3.12 runs inside Compose. For host backend checks follow [backend setup](backend/README.md).
 
@@ -18,7 +18,9 @@ npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Vite proxies the readiness request to FastAPI. The page checks the API and migrated runs table on load and on retry. The production build requires a same-origin reverse proxy for /health/ready when served separately.
+Open http://127.0.0.1:5173. Enter an objective, choose `mock/fixture-v1` and optionally add `fixture://solar` as an allowed source. Review the proposed tasks and scope, approve the plan and follow the event timeline. Use **Download Markdown** after successful review. Revisit saved runs from **Run history**. Rejection and cancellation end a run. Retry creates a linked new run.
+
+Vite proxies `/health/ready` and `/api/v1` to FastAPI. A separately served build needs a same-origin reverse proxy for both paths with event-stream buffering disabled. Keep the app on loopback. External models need the [backend configuration](backend/README.md) and receive the submitted context and evidence. Never put provider credentials in frontend settings.
 
 Compose applies Alembic and checkpoint initialization before starting the API, one prefork worker and Beat. PostgreSQL, Redis and ChromaDB use internal service names and named volumes. Compose supplies AGENTFLOW_DATABASE_URL, AGENTFLOW_REDIS_URL and AGENTFLOW_MEMORY__HOST/PORT. Models and embeddings use local fixtures. No provider keys are needed. Only use this unauthenticated setup for trusted local development.
 
@@ -37,3 +39,16 @@ docker compose down
 ```
 
 Normal shutdown keeps the data. Use `docker compose down -v` only to permanently discard this project's PostgreSQL, broker and ChromaDB volumes.
+
+### Browser acceptance
+
+With the development stack stopped, use a fresh disposable project from the repository root after `npm ci` in frontend. Requires locally installed Chrome. This starts its own Vite server, interrupts the test API and worker and writes screenshots under `.cache/phase6`. Run in a separate PowerShell session to isolate the Compose project name.
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "af6$([guid]::NewGuid().ToString('N'))test"
+docker compose up --build -d --wait --wait-timeout 120
+Set-Location frontend
+node acceptance.mjs
+Set-Location ..
+docker compose down -v
+```
