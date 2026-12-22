@@ -55,7 +55,7 @@ docker compose down -v
 
 ## Local operations and release verification
 
-Use a current Docker Desktop with Compose 2.20.2 or newer for health check start intervals. The verified environment used Compose 5.8.1. The [release checklist](docs/RELEASE.md) maps MVP requirements to tests and measurements. AgentFlow AI is licensed under [Apache-2.0](LICENSE).
+Use a current Docker Desktop with Compose 2.20.2 or newer for health check start intervals. The verified environment used Compose 5.8.1. The [release checklist](docs/RELEASE.md) maps MVP requirements to tests and measurements. AgentFlow AI is published without an open-source project license. Third-party dependencies retain their own licenses.
 
 - **Trust boundary** — Anyone with local access can read and control all runs. Keep both listeners on 127.0.0.1, avoid tunnels or shared machines, and use the exact browser address above. Vite proxies requests on the same origin. The API permits browser writes from http://127.0.0.1 on ports 5173 and 8000. It grants no cross-origin read access. CLI calls without Origin remain possible. This provides no user authentication.
 - **Secrets** — Compose defaults to mock models and fixture embeddings. Root .env supplies Compose interpolation only. For optional live use, pass the model allowlist and required key variables from the [backend guide](backend/README.md) into both api and worker through a private local Compose override outside the repository. Preserve the existing database, Redis and memory settings. Never use VITE_ variables for secrets. Docker administrators can inspect container environments. Avoid sharing rendered Compose configuration, logs or reports.

@@ -131,7 +131,7 @@ Implement one phase at a time, starting from the current planning checkpoint. Ea
 
 - Complete end-to-end integration and failure-path verification, document local setup, provider configuration, architecture, operational limits and recovery procedures.
 - Confirm Compose service health, resource use, loopback exposure and persistent volumes. Finish reproducible migrations and CI checks.
-- Review security boundaries, dependency pins, error sanitization and run/event retention guidance. Choose and add an appropriate open-source license with the maintainer's agreement before release.
+- Review security boundaries, dependency pins, error sanitization and run/event retention guidance. Record the maintainer's decision to publish without an open-source project license, verify that no active project-level license declarations remain and preserve applicable third-party notices before release.
 
 **Acceptance criteria and tests**
 
@@ -141,7 +141,7 @@ Implement one phase at a time, starting from the current planning checkpoint. Ea
 - Measure API responsiveness and record memory/resource behavior on the target 16 GB Windows/Docker environment using one worker slot. Investigate deviations from the spec and document the measured limits.
 - Every MVP requirement in `PROJECT_SPEC.md` is mapped to verification evidence or a documented release blocker. Setup, restart, troubleshooting and data removal instructions are usable from a clean checkout.
 
-**Working checkpoint** — Documented, tested MVP ready for local portfolio demonstration and open-source release preparation.
+**Working checkpoint** — Documented, tested MVP ready for local portfolio demonstration and source publication preparation.
 
 ## Post-MVP phases
 

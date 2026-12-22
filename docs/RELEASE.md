@@ -10,7 +10,11 @@ Baseline `745af9f` plus the Phase 7 working changes, Windows, 2026-12-22. See [s
 | Automated checks and CI configuration | PASS locally. Commands below exited 0. The Actions YAML parsed and now runs the full suite with three disposable services, Compose smoke and Chrome acceptance. Hosted execution is unverified until a push or PR. |
 | Failure recovery | PASS. Tests below include both failed delivery and lost acknowledgment, interruption before checkpoint, stale-owner fencing and cancellation during finalization. Real restart preserved approval and allowed completion and re-indexing. |
 | Latency and resources | PASS for local fixtures. Both p95 measurements were below 500 ms. See measurement limits below. |
-| Requirements and operations | PASS for the local MVP. See coverage below and README for clean setup, troubleshooting, retention and deletion. Apache-2.0 approved by maintainer. |
+| Requirements and operations | PASS for the local MVP. See coverage below and README for clean setup, troubleshooting, retention and deletion. The maintainer has withdrawn the previous project license approval and authorized publication without an open-source project license. |
+
+## Publication licensing verification
+
+Before publication, confirm that the project has no root license file or active project-level licensing declarations in documentation, badges, package metadata or source headers. Preserve third-party licensing metadata, copyright notices and applicable attributions. The maintainer has explicitly approved publication without an open-source project license.
 
 ## Verification commands
 
