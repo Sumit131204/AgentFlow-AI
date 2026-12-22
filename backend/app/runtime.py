@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from alembic.config import Config
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -15,10 +16,25 @@ from app.store import Store, postgres_engine
 from app.workflow import Workflow
 
 
-class Settings(BaseSettings):
+class BrokerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="AGENTFLOW_", env_nested_delimiter="__", hide_input_in_errors=True
     )
+    redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+
+    @field_validator("redis_url")
+    @classmethod
+    def redis_uri(cls, value: SecretStr) -> SecretStr:
+        try:
+            url = urlsplit(value.get_secret_value())
+            if url.scheme not in ("redis", "rediss") or not url.hostname or url.port == 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Redis URL must be a redis or rediss connection URI") from None
+        return value
+
+
+class Settings(BrokerSettings):
     database_url: SecretStr
     limits: Limits = Limits()
 
@@ -49,6 +65,6 @@ def open_workflow(settings: Settings) -> Iterator[Workflow]:
     engine = postgres_engine(dsn)
     try:
         with PostgresSaver.from_conn_string(dsn) as saver:
-            yield Workflow(Store(engine), saver, MockProvider())
+            yield Workflow(Store(engine), saver, MockProvider(), checkpoint_connection=saver.conn)
     finally:
         engine.dispose()

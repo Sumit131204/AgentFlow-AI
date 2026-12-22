@@ -5,7 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Agent = Literal["supervisor", "planner", "research", "analysis", "writer", "reviewer"]
 Route = Literal["planner", "research", "analysis", "writer", "reviewer", "completed", "failed"]
-Status = Literal["queued", "running", "completed", "failed"]
+Status = Literal[
+    "queued", "running", "awaiting_approval", "paused", "completed", "failed", "cancelled"
+]
 
 
 class Contract(BaseModel):

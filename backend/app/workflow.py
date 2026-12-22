@@ -25,7 +25,7 @@ from app.contracts import (
     render_report,
 )
 from app.providers import FIXTURE, Message, Provider, ProviderError, ProviderRequest, ProviderResult
-from app.store import Run, Store, WorkflowFailure
+from app.store import TERMINAL, Run, RunSuspended, Store, WorkflowFailure
 
 
 class GraphState(TypedDict):
@@ -50,11 +50,13 @@ class Workflow:
         provider: Provider,
         clock: Callable[[], float] = time.time,
         after_step: Callable[[Agent, int], None] | None = None,
+        checkpoint_connection: Any = None,
     ):
         self.store = store
         self.provider = provider
         self.clock = clock
         self.after_step = after_step
+        self.checkpoint_connection = checkpoint_connection
         graph: StateGraph[GraphState, None, GraphState, GraphState] = StateGraph(GraphState)
         graph.add_node("supervisor", self.supervisor)
         graph.add_edge(START, "supervisor")
@@ -76,8 +78,8 @@ class Workflow:
         )
         self.graph = graph.compile(checkpointer=saver)
 
-    def create(self, request: RunRequest, limits: Limits) -> str:
-        return self.store.create(request, limits, self.clock()).id
+    def create(self, request: RunRequest, limits: Limits, background: bool = False) -> str:
+        return self.store.create(request, limits, self.clock(), background).id
 
     def validate_saved(self, agent: Agent, output: dict[str, Any]) -> Contract:
         try:
@@ -139,6 +141,11 @@ class Workflow:
         return decision
 
     def supervisor(self, state: GraphState) -> dict[str, Any]:
+        self.store.boundary(
+            state["run_id"],
+            self.clock(),
+            state["refs"].get("planner") if state["last_agent"] == "planner" else None,
+        )
         decision = self.record_supervisor(state)
         revision = int(decision.route == "writer" and state["last_agent"] == "reviewer")
         return {
@@ -244,7 +251,9 @@ class Workflow:
                 output.model_dump() if output is not None else None,
                 error,
                 usage,
+                retry,
             )
+            self.store.boundary(run_id, self.clock())
             if error is None and output is not None:
                 if self.after_step is not None:
                     self.after_step(agent, ordinal)
@@ -258,6 +267,7 @@ class Workflow:
         def execute(state: GraphState) -> dict[str, Any]:
             if state["route"] != agent:
                 raise WorkflowFailure("invalid_route")
+            self.store.boundary(state["run_id"], self.clock())
             self.store.remaining(self.store.get(state["run_id"]), self.clock())
             self.agent_output(state, agent)
             return {
@@ -268,10 +278,16 @@ class Workflow:
 
         return execute
 
-    def execute(self, run_id: str) -> dict[str, Any]:
-        with tracing_context(enabled=False), self.store.execution_lock(run_id):
-            run = self.store.start(run_id, self.clock())
-            if run.status in ("completed", "failed"):
+    def execute(self, run_id: str, generation: int | None = None) -> dict[str, Any]:
+        with (
+            tracing_context(enabled=False),
+            self.store.execution_lock(run_id, self.checkpoint_connection),
+        ):
+            try:
+                run = self.store.start(run_id, self.clock(), generation)
+            except RunSuspended:
+                return self.store.details(run_id)
+            if run.status in TERMINAL:
                 return self.store.details(run_id)
             config: RunnableConfig = {
                 "configurable": {"thread_id": run_id},
@@ -287,6 +303,7 @@ class Workflow:
                 "refs": {},
             }
             try:
+                self.store.boundary(run_id, self.clock())
                 self.store.remaining(run, self.clock())
                 if run.graph_version != 1:
                     raise WorkflowFailure("unsupported_graph_version")
@@ -302,7 +319,8 @@ class Workflow:
                         state = cast(GraphState, self.graph.invoke(None, config, durability="sync"))
                 else:
                     state = cast(GraphState, self.graph.invoke(initial, config, durability="sync"))
-                self.store.remaining(run, self.clock())
+                self.store.boundary(run_id, self.clock())
+                self.store.remaining(self.store.get(run_id), self.clock())
                 decision: SupervisorDecision = self.read(state, "supervisor")
                 if decision.route != "completed":
                     raise WorkflowFailure(
@@ -315,6 +333,12 @@ class Workflow:
                     raise WorkflowFailure("invalid_report")
                 report = render_report(draft, research, run.objective)
                 self.store.finish(run_id, self.clock(), report, None)
+            except RunSuspended:
+                # An intent may arrive between the node boundary and reservation.
+                try:
+                    self.store.boundary(run_id, self.clock())
+                except RunSuspended:
+                    pass
             except WorkflowFailure as exc:
                 self.store.finish(run_id, self.clock(), None, exc.code)
             return self.store.details(run_id)

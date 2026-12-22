@@ -1,9 +1,11 @@
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterator
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Float,
     ForeignKey,
     ForeignKeyConstraint,
@@ -34,6 +36,18 @@ class RunBusy(Exception):
     pass
 
 
+class RunConflict(Exception):
+    pass
+
+
+class RunSuspended(Exception):
+    pass
+
+
+TERMINAL = ("completed", "failed", "cancelled")
+RUNNABLE = ("queued", "running")
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -56,6 +70,39 @@ class Run(Base):
     charged_tokens: Mapped[int] = mapped_column(Integer)
     failure_code: Mapped[str | None] = mapped_column(String(80))
     report: Mapped[str | None] = mapped_column(Text)
+    background: Mapped[bool] = mapped_column(Boolean, default=False)
+    control: Mapped[str | None] = mapped_column(String(12))
+    active_started_at: Mapped[float | None] = mapped_column(Float)
+    active_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    owner_version: Mapped[int] = mapped_column(Integer, default=0)
+    event_sequence: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Approval(Base):
+    __tablename__ = "run_approvals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), unique=True)
+    plan_ordinal: Mapped[int] = mapped_column(Integer)
+    requested_at: Mapped[float] = mapped_column(Float)
+    decision: Mapped[str | None] = mapped_column(String(12))
+    decided_at: Mapped[float | None] = mapped_column(Float)
+
+
+class Dispatch(Base):
+    __tablename__ = "run_dispatches"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer)
+    due_at: Mapped[float] = mapped_column(Float)
+    publish_after: Mapped[float] = mapped_column(Float, index=True)
+
+
+class RunEvent(Base):
+    __tablename__ = "run_events"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    timestamp: Mapped[float] = mapped_column(Float)
+    kind: Mapped[str] = mapped_column(String(40))
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
 class Step(Base):
@@ -98,14 +145,31 @@ class Store:
     def __init__(self, engine: Engine):
         self.engine = engine
         self.sessions = sessionmaker(engine, expire_on_commit=False)
+        self.owner: ContextVar[tuple[str, int, int | None] | None] = ContextVar(
+            "execution_owner", default=None
+        )
 
     @contextmanager
-    def execution_lock(self, run_id: str) -> Iterator[None]:
-        # The development harness has one executor per run, including across processes.
+    def execution_lock(self, run_id: str, checkpoint_connection: Any = None) -> Iterator[None]:
         if self.engine.dialect.name != "postgresql":
             yield  # In-memory/single-executor test stores only.
             return
         key = int.from_bytes(UUID(run_id).bytes[:8], "big", signed=True)
+        if checkpoint_connection is not None:
+            # The worker's checkpoint writes share the lock connection. Losing it also
+            # disables checkpoint writes; it is never transparently reconnected.
+            row = checkpoint_connection.execute(
+                "SELECT pg_try_advisory_lock(%s) AS acquired, pg_backend_pid() AS pid", (key,)
+            ).fetchone()
+            if not row["acquired"]:
+                raise RunBusy()
+            try:
+                with self.fence(run_id, row["pid"]):
+                    yield
+            finally:
+                if not checkpoint_connection.closed:
+                    checkpoint_connection.execute("SELECT pg_advisory_unlock(%s)", (key,))
+            return
         with self.engine.connect() as connection:
             acquired = connection.execute(
                 text("SELECT pg_try_advisory_lock(:key)"), {"key": key}
@@ -114,12 +178,31 @@ class Store:
             if not acquired:
                 raise RunBusy()
             try:
-                yield
+                pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                connection.commit()
+                with self.fence(run_id, pid):
+                    yield
             finally:
                 connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
                 connection.commit()
 
-    def create(self, request: RunRequest, limits: Limits, now: float) -> Run:
+    @contextmanager
+    def fence(self, run_id: str, pid: int) -> Iterator[None]:
+        with self.sessions.begin() as session:
+            run = self._get(session, run_id, True)
+            if not self.lock_held(session, run_id, pid):
+                raise RunBusy()
+            run.owner_version += 1
+            version = run.owner_version
+        token = self.owner.set((run_id, version, pid))
+        try:
+            yield
+        finally:
+            self.owner.reset(token)
+
+    def create(
+        self, request: RunRequest, limits: Limits, now: float, background: bool = False
+    ) -> Run:
         run = Run(
             id=str(uuid4()),
             objective=request.objective,
@@ -132,36 +215,263 @@ class Store:
             attempted_steps=0,
             model_calls=0,
             charged_tokens=0,
+            background=background,
         )
         with self.sessions.begin() as session:
             session.add(run)
+            session.flush()
+            if background:
+                self.schedule(session, run, now)
+                self.event(session, run, now, "run_queued")
         return run
 
     def _get(self, session: Session, run_id: str, lock: bool = False) -> Run:
         run = session.get(Run, run_id, with_for_update=lock)
         if run is None:
             raise RunNotFound()
+        owner = self.owner.get()
+        if lock and owner is not None:
+            if owner[:2] != (run_id, run.owner_version) or not self.lock_held(
+                session, run_id, owner[2]
+            ):
+                raise RunBusy()
         return run
+
+    def lock_held(self, session: Session, run_id: str, pid: int | None) -> bool:
+        key = UUID(run_id).int >> 64
+        return bool(
+            session.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+                    "AND pid = :pid AND classid = CAST(:hi AS oid) AND objid = CAST(:lo AS oid) "
+                    "AND objsubid = 1 AND granted)"
+                ),
+                {"pid": pid, "hi": key >> 32, "lo": key & 0xFFFFFFFF},
+            ).scalar_one()
+        )
 
     def get(self, run_id: str) -> Run:
         with self.sessions() as session:
             return self._get(session, run_id)
 
-    def start(self, run_id: str, now: float) -> Run:
+    def start(self, run_id: str, now: float, generation: int | None = None) -> Run:
         with self.sessions.begin() as session:
             run = self._get(session, run_id, True)
+            if run.background != (generation is not None):
+                raise RunSuspended()
+            if run.background:
+                dispatch = session.get(Dispatch, run_id)
+                if (
+                    dispatch is None
+                    or dispatch.generation != generation
+                    or dispatch.due_at > now
+                    or run.status not in RUNNABLE
+                ):
+                    raise RunSuspended()
             if run.status == "queued":
                 run.status = "running"
-                run.started_at = now
+                if run.started_at is None:
+                    run.started_at = now
+                if run.active_started_at is None:
+                    run.active_started_at = now
+                self.event(session, run, now, "run_running")
             return run
 
     def remaining(self, run: Run, now: float) -> float:
         if run.started_at is None:
             raise WorkflowFailure("run_not_started")
-        remaining = Limits.model_validate(run.limits).max_active_seconds - (now - run.started_at)
+        active = run.active_seconds
+        if run.active_started_at is not None:
+            active += max(0.0, now - run.active_started_at)
+        elif not run.background:
+            active += max(0.0, now - run.started_at)
+        remaining = Limits.model_validate(run.limits).max_active_seconds - active
         if remaining <= 0:
             raise WorkflowFailure("active_deadline_exceeded")
         return remaining
+
+    def event(self, session: Session, run: Run, now: float, kind: str, **data: Any) -> None:
+        if run.background:
+            run.event_sequence += 1
+            session.add(
+                RunEvent(
+                    run_id=run.id, sequence=run.event_sequence, timestamp=now, kind=kind, data=data
+                )
+            )
+
+    def schedule(self, session: Session, run: Run, now: float, delay: float = 0) -> None:
+        dispatch = session.get(Dispatch, run.id)
+        if dispatch is None:
+            dispatch = Dispatch(run_id=run.id, generation=0)
+            session.add(dispatch)
+        dispatch.generation += 1
+        dispatch.due_at = dispatch.publish_after = now + delay
+
+    def claim_publications(self, now: float, run_id: str | None = None) -> list[tuple[str, int]]:
+        # A publication lease expires even after a successful send. Redis delivery
+        # can be lost; runnable records remain eligible until suspended or terminal.
+        with self.sessions.begin() as session:
+            query = (
+                select(Dispatch)
+                .join(Run)
+                .where(Run.status.in_(RUNNABLE), Dispatch.publish_after <= now)
+                .order_by(Dispatch.publish_after)
+                .limit(100)
+                .with_for_update(skip_locked=True, of=Dispatch)
+            )
+            if run_id is not None:
+                query = query.where(Dispatch.run_id == run_id)
+            records = list(session.scalars(query))
+            for record in records:
+                record.publish_after = now + 15
+            return [(record.run_id, record.generation) for record in records]
+
+    def stop_clock(self, run: Run, now: float) -> None:
+        if run.active_started_at is not None:
+            run.active_seconds += max(0.0, now - run.active_started_at)
+            run.active_started_at = None
+
+    def transition(
+        self, session: Session, run: Run, now: float, status: str, code: str | None = None
+    ) -> None:
+        run.status = status
+        run.control = None
+        if status not in RUNNABLE:
+            self.stop_clock(run, now)
+        if status in TERMINAL:
+            run.finished_at = now
+            run.failure_code = code
+            pending = session.execute(
+                select(Attempt, Step.agent)
+                .join(Step, (Step.run_id == Attempt.run_id) & (Step.ordinal == Attempt.ordinal))
+                .where(Attempt.run_id == run.id, Attempt.status == "running")
+            )
+            for attempt, agent in pending:
+                attempt.status = "interrupted"
+                attempt.error_code = "interrupted"
+                attempt.finished_at = now
+                self.event(
+                    session,
+                    run,
+                    now,
+                    "attempt_finished",
+                    ordinal=attempt.ordinal,
+                    agent=agent,
+                    attempt=attempt.number,
+                    outcome="interrupted",
+                    code="interrupted",
+                )
+        self.event(session, run, now, f"run_{status}", **({"code": code} if code else {}))
+
+    def apply_control(self, session: Session, run: Run, now: float) -> None:
+        if run.control == "cancel":
+            self.transition(session, run, now, "cancelled")
+        elif run.control == "pause":
+            self.transition(session, run, now, "paused")
+
+    def boundary(self, run_id: str, now: float, plan_ordinal: int | None = None) -> None:
+        with self.sessions.begin() as session:
+            run = self._get(session, run_id, True)
+            if not run.background:
+                return
+            if run.status == "running":
+                self.apply_control(session, run, now)
+            if run.status == "running" and plan_ordinal is not None:
+                self.remaining(run, now)
+                approval = session.scalar(select(Approval).where(Approval.run_id == run_id))
+                if approval is None:
+                    approval = Approval(
+                        id=str(uuid4()), run_id=run_id, plan_ordinal=plan_ordinal, requested_at=now
+                    )
+                    session.add(approval)
+                    self.transition(session, run, now, "awaiting_approval")
+                    self.event(
+                        session,
+                        run,
+                        now,
+                        "approval_requested",
+                        approval_id=approval.id,
+                        plan_ordinal=plan_ordinal,
+                    )
+                elif approval.plan_ordinal != plan_ordinal or approval.decision != "approve":
+                    raise WorkflowFailure("approval_mismatch")
+            stopped = run.status != "running"
+        if stopped:
+            raise RunSuspended()
+
+    def control_run(self, run_id: str, action: str, now: float) -> None:
+        with self.sessions.begin() as session:
+            run = self._get(session, run_id, True)
+            if not run.background:
+                raise RunConflict()
+            if action == "cancel":
+                if run.status == "cancelled" or run.control == "cancel":
+                    return
+                if run.status in TERMINAL:
+                    raise RunConflict()
+                if run.status != "running":
+                    self.transition(session, run, now, "cancelled")
+                    return
+            elif action == "pause":
+                if run.status == "paused" or run.control == "pause":
+                    return
+                if run.status not in RUNNABLE or run.control == "cancel":
+                    raise RunConflict()
+                if run.status == "queued":
+                    self.transition(session, run, now, "paused")
+                    return
+            elif action == "resume":
+                if run.status in RUNNABLE and run.control is None:
+                    return
+                if run.status != "paused":
+                    raise RunConflict()
+                self.transition(session, run, now, "queued")
+                self.schedule(session, run, now)
+                return
+            else:
+                raise RunConflict()
+            run.control = action
+            self.event(session, run, now, f"{action}_requested")
+
+    def decide_approval(self, run_id: str, approval_id: str, decision: str, now: float) -> None:
+        if decision not in ("approve", "reject"):
+            raise RunConflict()
+        with self.sessions.begin() as session:
+            run = self._get(session, run_id, True)
+            approval = session.get(Approval, approval_id)
+            if approval is None or approval.run_id != run_id:
+                raise RunConflict()
+            if approval.decision == decision:
+                return
+            if approval.decision is not None or run.status != "awaiting_approval":
+                raise RunConflict()
+            approval.decision, approval.decided_at = decision, now
+            self.event(
+                session, run, now, "approval_decided", approval_id=approval.id, decision=decision
+            )
+            if decision == "approve":
+                self.transition(session, run, now, "queued")
+                self.schedule(session, run, now)
+            else:
+                self.transition(session, run, now, "failed", "approval_rejected")
+
+    def events(self, run_id: str, after: int) -> list[dict[str, Any]]:
+        with self.sessions() as session:
+            self._get(session, run_id)
+            return [
+                {
+                    "sequence": event.sequence,
+                    "timestamp": event.timestamp,
+                    "kind": event.kind,
+                    **event.data,
+                }
+                for event in session.scalars(
+                    select(RunEvent)
+                    .where(RunEvent.run_id == run_id, RunEvent.sequence > after)
+                    .order_by(RunEvent.sequence)
+                    .limit(100)
+                )
+            ]
 
     def step_output(self, run_id: str, ordinal: int, agent: Agent) -> dict[str, Any] | None:
         with self.sessions() as session:
@@ -191,6 +501,8 @@ class Store:
         with self.sessions.begin() as session:
             run = self._get(session, run_id, True)
             limits = Limits.model_validate(run.limits)
+            if run.background and (run.status != "running" or run.control is not None):
+                raise RunSuspended()
             self.remaining(run, now)
             step = session.get(Step, (run_id, ordinal))
             if step is None:
@@ -215,6 +527,17 @@ class Store:
                     attempt.status = "interrupted"
                     attempt.error_code = "interrupted"
                     attempt.finished_at = now
+                    self.event(
+                        session,
+                        run,
+                        now,
+                        "attempt_finished",
+                        ordinal=ordinal,
+                        agent=agent,
+                        attempt=attempt.number,
+                        outcome="interrupted",
+                        code="interrupted",
+                    )
             if attempts and attempts[-1].status == "failed":
                 previous_error = attempts[-1].error_code
                 if previous_error not in ("invalid_output", "transient_provider_error"):
@@ -242,6 +565,9 @@ class Store:
             run.attempted_steps += 1
             run.model_calls += int(bool(reserve))
             run.charged_tokens += reserve
+            self.event(
+                session, run, now, "attempt_started", ordinal=ordinal, agent=agent, attempt=number
+            )
             return number
 
     def finish_attempt(
@@ -253,6 +579,7 @@ class Store:
         output: dict[str, Any] | None,
         error: str | None = None,
         usage: tuple[int | None, int | None] = (None, None),
+        retry: bool = False,
     ) -> None:
         with self.sessions.begin() as session:
             run = self._get(session, run_id, True)
@@ -274,32 +601,69 @@ class Store:
             else:
                 known_tokens = (usage[0] or 0) + (usage[1] or 0)
                 run.charged_tokens += max(0, known_tokens - attempt.reserved_tokens)
-            if output is not None and error is None:
+            if run.background and run.control == "cancel":
+                attempt.status = "interrupted"
+                attempt.error_code = "cancelled"
+                self.apply_control(session, run, now)
+            elif output is not None and error is None:
                 step.output = output
+            self.event(
+                session,
+                run,
+                now,
+                "attempt_finished",
+                ordinal=ordinal,
+                agent=step.agent,
+                attempt=number,
+                outcome=attempt.status,
+                code=attempt.error_code,
+            )
+            if (
+                run.background
+                and retry
+                and run.status == "running"
+                and run.control is None
+                and number < Limits.model_validate(run.limits).max_attempts
+            ):
+                try:
+                    self.remaining(run, now + 1)
+                except WorkflowFailure as exc:
+                    self.transition(session, run, now, "failed", exc.code)
+                else:
+                    self.transition(session, run, now, "queued")
+                    self.schedule(session, run, now, delay=1)
+                    self.event(
+                        session,
+                        run,
+                        now,
+                        "retry_scheduled",
+                        ordinal=ordinal,
+                        attempt=number,
+                        code=error,
+                    )
 
     def finish(self, run_id: str, now: float, report: str | None, code: str | None) -> None:
         with self.sessions.begin() as session:
             run = self._get(session, run_id, True)
-            if run.status in ("completed", "failed"):
+            if run.status in TERMINAL:
+                return
+            if run.background and run.control == "cancel":
+                self.apply_control(session, run, now)
+                return
+            if run.background and run.control == "pause" and report is not None:
+                self.apply_control(session, run, now)
                 return
             if report is not None:
                 self.remaining(run, now)
-            for attempt in session.scalars(
-                select(Attempt).where(
-                    Attempt.run_id == run_id,
-                    Attempt.status == "running",
-                )
-            ):
-                attempt.status = "interrupted"
-                attempt.error_code = "interrupted"
-                attempt.finished_at = now
-            run.status = "completed" if report is not None else "failed"
             run.report = report
-            run.failure_code = code
-            run.finished_at = now
+            self.transition(
+                session, run, now, "completed" if report is not None else "failed", code
+            )
 
     def details(self, run_id: str) -> dict[str, Any]:
         with self.sessions() as session:
+            if self.engine.dialect.name == "postgresql":
+                session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             run = self._get(session, run_id)
             steps = list(
                 session.scalars(select(Step).where(Step.run_id == run_id).order_by(Step.ordinal))
@@ -317,8 +681,10 @@ class Store:
             def fields(row: Base) -> dict[str, Any]:
                 return {column.key: getattr(row, column.key) for column in row.__table__.columns}
 
+            approval = session.scalar(select(Approval).where(Approval.run_id == run_id))
             return {
-                **fields(run),
+                **{key: value for key, value in fields(run).items() if key != "owner_version"},
+                "approval": fields(approval) if approval is not None else None,
                 "steps": [fields(step) for step in steps],
                 "attempts": [fields(attempt) for attempt in attempts],
             }

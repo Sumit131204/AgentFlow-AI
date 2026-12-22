@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Phase 2 — Deterministic agent workflow and checkpoints is complete and its acceptance criteria passed the 2026-12-22 review. Phase 1 was still pending when Phase 2 was requested. The minimal backend prerequisites for Phase 2 were added, and the remaining Phase 1 foundation is outstanding. Phase 3 has not started and its readiness is blocked by the incomplete Phase 1 foundation.
+Phase 3 — Background lifecycle and human control is implemented as of 2026-12-22 and awaits independent verification. All Phase 3 implementation checks passed using fixture-driven execution with real PostgreSQL and Redis. The Phase 1 full-stack foundation remains outstanding. Phase 4 is pending.
 
 ## Workspace inspection
 
@@ -25,12 +25,54 @@ Phase 2 — Deterministic agent workflow and checkpoints is complete and its acc
 | 0 — Planning | Complete |
 | 1 — Project foundation and persistence | Pending (partial backend prerequisites added in Phase 2) |
 | 2 — Deterministic agent workflow and checkpoints | Complete |
-| 3 — Background lifecycle and human control | Pending |
+| 3 — Background lifecycle and human control | Implemented — awaiting independent verification |
 | 4 — Live model providers, usage and cost accounting | Pending |
 | 5 — Research tools, grounding and semantic memory | Pending |
 | 6 — Frontend and report export | Pending |
 | 7 — MVP hardening and release checkpoint | Pending |
 | 8+ — Advanced features | Deferred |
+
+## Phase 3 implementation checkpoint (2026-12-22)
+
+The approved `ROADMAP.md` defines Phase 3 as background lifecycle and human control. The requested OpenAI/Anthropic integrations, provider configuration and cost accounting belong to Phase 4 and remain pending. The existing Phase 2 mock provider, validated agent contracts and invocation budgets are reused. The workspace was clean at implementation start, at commit `2848c51`.
+
+### Delivered
+
+- Redis/Celery worker with durable dispatch generations, publication leases and periodic reconciliation. Normal HTTP submission persists a queued run and returns HTTP 202 before model execution completes.
+- Persisted plan approval, rejection, pause, resume and cancellation, including safe-boundary controls and active runtime accounting that excludes intentional approval and pause time.
+- PostgreSQL execution ownership fencing, with the advisory lock held by the checkpoint connection and ownership checked during ledger mutations. The Phase 2 connection-loss concern is covered by a regression test that terminates the lock connection during a mock invocation.
+- Bounded delayed retry for classified transient or structured-output failures, persisted in the same transaction as the attempt outcome. Existing token, attempt and step limits remain enforced.
+- Transactional, sequenced lifecycle and attempt events with SSE replay using `Last-Event-ID` or the `after` query parameter. Added lifecycle API endpoints and migration `0002_lifecycle`.
+- Updated backend setup and architecture documentation. The standalone Phase 2 CLI remains available for legacy offline runs.
+
+### Acceptance criteria and implementation evidence
+
+| Roadmap criterion | Implementation check |
+| --- | --- |
+| Return a run ID promptly and let an independent worker suspend at approval without retaining a slot. | Passed. The real Redis/Celery test creates a second run that reaches approval while the first is suspended. |
+| Approval resumes the same run and checkpoint; rejection is terminal; duplicate or stale decisions cannot repeat the next step. | Passed. API and worker tests cover approval, rejection, stale IDs, duplicate decisions and duplicate deliveries. A successful mock run retains 11 logical steps and 5 model calls. |
+| Pause/resume and cancellation respect the state model and finalization race. | Passed. Tests cover queued and in-flight controls, approval cancellation, excluded wait time and cancellation before report publication. |
+| Recover worker interruption, checkpoint/persistence crash windows, duplicate jobs and interrupted enqueue with bounded retries. | Passed. Real PostgreSQL tests reopen the checkpoint after a committed research step and after terminating the ownership connection. The real Redis worker reconciles a failed publication and accepts duplicate generations without repeated logical results. Retry tests cover delayed dispatch and attempt exhaustion. |
+| Replay events by sequence after disconnect using real services and fixture-driven execution. | Passed. Tests verify contiguous event IDs, `Last-Event-ID`, safe metadata and the completed event stream. The real worker test also retrieves the SSE stream. |
+
+### Verification results
+
+| Check from `backend/` | Result |
+| --- | --- |
+| `python -m pytest -q` with dedicated PostgreSQL and Redis test URLs | 36 passed, no skipped tests, 1 existing Starlette/AnyIO deprecation warning. |
+| `ruff check app alembic tests` | Passed. |
+| `ruff format --check app alembic tests` | Passed, 15 files checked. |
+| `mypy app tests` | Passed, 12 source files checked. |
+| `uv pip check` | Passed, 76 compatible packages. |
+| `git diff --check` | Passed. |
+
+The integration suite used temporary, password-protected, loopback-only PostgreSQL 17.9 and Redis 8.12.2 Windows test distributions because Docker Desktop's Linux engine was unavailable. The services and test-only packages were cleaned up afterward. Celery was tested with a solo worker and real Redis transport; the Linux prefork and Compose stack remain unverified.
+
+### Remaining blockers and readiness
+
+- No outstanding Phase 3 implementation acceptance failures. Independent phase verification is pending.
+- The Phase 1 frontend, CI and Docker Compose acceptance checks remain outstanding. The Windows solo worker does not enforce Celery's process-level hard time limit; Linux prefork verification remains pending. The mock workflow retains its persisted active runtime and attempt limits.
+- No live model calls, Phase 4 implementation, commits or pushes were performed.
 
 ## Phase 2 checkpoint (2026-12-22)
 

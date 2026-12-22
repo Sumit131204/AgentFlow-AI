@@ -1,8 +1,8 @@
-# Phase 2 — Offline research workflow
+# Backend — Background mock workflow
 
 ## Local verification (PowerShell)
 
-Prerequisites are Python 3.12, `uv` and a running PostgreSQL instance with a dedicated development database and credentials. The mock workflow requires no model API keys or external research access.
+Prerequisites are Python 3.12, `uv`, PostgreSQL and Redis with dedicated development databases and credentials. The mock workflow requires no model API keys or external research access. Use loopback connections for local development.
 
 From the repository root:
 
@@ -13,14 +13,14 @@ Set-Location backend
 ..\.venv\Scripts\Activate.ps1
 ```
 
-Provide `AGENTFLOW_DATABASE_URL` in the current shell as a `postgresql://` connection URI for the development database. Use a locally configured database user and URL-encode any reserved characters in the password. Optional settings such as `AGENTFLOW_LIMITS__MAX_STEPS` can lower the server-side limits.
+Provide `AGENTFLOW_DATABASE_URL` as a `postgresql://` connection URI for the development database and `AGENTFLOW_REDIS_URL` as a `redis://` or `rediss://` connection URI for the broker. Redis defaults to `redis://127.0.0.1:6379/0`. Use locally configured credentials and URL-encode any reserved characters in passwords. Optional settings such as `AGENTFLOW_LIMITS__MAX_STEPS` can lower the server-side limits.
 
 ```powershell
 python -m app.cli init-db
 python -m app.cli run "Inspect the synthetic research workflow sample"
 ```
 
-The first command applies application migrations and initializes the separate LangGraph checkpoint tables. The second creates and executes a fixture run, returning the persisted steps, attempts, usage counters and Markdown report with the `fixture://workflow-sample` citation. Copy the returned run ID to retrieve or resume that same run after a restart:
+The first command applies application migrations and initializes the separate LangGraph checkpoint tables. The second uses the standalone Phase 2 CLI harness to execute a fixture run synchronously, returning its steps, attempts, usage counters and cited Markdown report. Copy the returned run ID to retrieve or resume that CLI run:
 
 ```powershell
 $runId = 'your-run-id'
@@ -28,22 +28,40 @@ python -m app.cli show $runId
 python -m app.cli execute $runId
 ```
 
-The API development harness can also be used locally:
+### Background API and worker
+
+With the same environment and database initialized, start these commands in three separate terminals from `backend/`. On Windows use the solo pool for local development. Linux/Docker worker execution can use the default prefork pool with one slot.
 
 ```powershell
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m celery -A app.worker:celery_app worker --pool=solo --concurrency=1 --loglevel=INFO
+python -m celery -A app.worker:celery_app beat --loglevel=INFO --schedule ../.cache/celerybeat-schedule
 ```
 
-Use the interactive documentation at `http://127.0.0.1:8000/docs` or open a second PowerShell session:
+Create the repository's ignored `.cache` directory before launching Beat if it does not exist. Beat enqueues a reconciliation task every five seconds. PostgreSQL retains a dispatch record for runnable runs, with a 15-second publication lease covering failed, interrupted or ambiguous Redis delivery.
+
+Use the interactive documentation at `http://127.0.0.1:8000/docs` or another PowerShell session to submit a run:
 
 ```powershell
 $run = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/runs `
     -ContentType 'application/json' -Body '{"objective":"Inspect the synthetic research workflow sample"}'
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/runs/$($run.id)/execute"
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/runs/$($run.id)"
+$url = "http://127.0.0.1:8000/api/v1/runs/$($run.id)"
+Invoke-RestMethod -Uri $url
 ```
 
-The execute endpoint runs the local graph synchronously. The fixture is explicitly synthetic and the report identifies its scope and limitations. Human approval, asynchronous dispatch and workflow lifecycle controls are scheduled for Phase 3. Keep this development API on loopback.
+The worker persists the plan and suspends the run in `awaiting_approval`. Fetch the run again when that status is reached, then approve the exact request ID:
+
+```powershell
+$details = Invoke-RestMethod -Uri $url
+Invoke-RestMethod -Method Post -Uri "$url/approvals/$($details.approval.id)/decision" `
+    -ContentType 'application/json' -Body '{"decision":"approve"}'
+Invoke-RestMethod -Uri $url
+curl.exe -N "$url/events" -H "Last-Event-ID: 0"
+```
+
+Use `reject` to terminate an awaiting run. The `pause`, `resume` and `cancel` POST endpoints live beneath the same run URL. Running pause/cancel requests are persisted as control intents and take effect at a safe boundary. Approval and paused time are excluded from the active execution limit. The normal API returns HTTP 409 for requests to the old synchronous `execute` endpoint. Use the CLI to execute legacy offline runs.
+
+The SSE stream uses per-run sequence IDs and contains operational metadata. Reconnect using `Last-Event-ID` or `?after=<sequence>` to replay missed events. The stream closes when the run is terminal and all events have been sent. Keep the API on loopback.
 
 ## Tests and checks
 
@@ -56,4 +74,4 @@ ruff format --check app alembic tests
 mypy app tests
 ```
 
-The default tests use an in-memory checkpoint saver and SQLite application ledger. Set `AGENTFLOW_TEST_DATABASE_URL` to a separate, disposable PostgreSQL database and rerun `python -m pytest -q` to include the integration test. It applies migrations, creates a fixture run, interrupts it after a committed step and confirms restart recovery using new application and checkpoint database connections. The test leaves its run records in the dedicated test database.
+The default tests use an in-memory checkpoint saver and SQLite application ledger. Set `AGENTFLOW_TEST_DATABASE_URL` and `AGENTFLOW_TEST_REDIS_URL` to separate, disposable test services and rerun `python -m pytest -q` to include the PostgreSQL/Redis integrations. They exercise migration, checkpoint recovery, connection-loss fencing, reconciliation of interrupted publication, duplicate delivery and approval through a real Celery worker. The tests leave records in the dedicated database.

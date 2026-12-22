@@ -1,55 +1,158 @@
-from collections.abc import AsyncIterator
+import json
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict
 
 from app.contracts import Limits, RunRequest
-from app.runtime import Settings, open_workflow
-from app.store import RunBusy, RunNotFound
+from app.runtime import Settings
+from app.store import TERMINAL, RunBusy, RunConflict, RunNotFound, Store, postgres_engine
+from app.worker import publish_pending
 from app.workflow import Workflow
 
 
-def create_app(workflow: Workflow | None = None, limits: Limits | None = None) -> FastAPI:
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "reject"]
+
+
+def create_app(
+    workflow: Workflow | None = None,
+    limits: Limits | None = None,
+    publisher: Callable[[Store, str], None] | None = None,
+) -> FastAPI:
+    background = workflow is None or publisher is not None
+    dispatch = publisher or publish_pending
+
     @asynccontextmanager
     async def lifespan(api: FastAPI) -> AsyncIterator[None]:
         if workflow is not None:
-            api.state.workflow = workflow
+            api.state.store = workflow.store
             api.state.limits = limits or Limits()
             yield
         else:
             settings = Settings()  # type: ignore[call-arg]
-            with open_workflow(settings) as service:
-                api.state.workflow = service
+            engine = postgres_engine(settings.database_url.get_secret_value())
+            try:
+                api.state.store = Store(engine)
                 api.state.limits = settings.limits
                 yield
+            finally:
+                engine.dispose()
 
-    api = FastAPI(title="AgentFlow AI mock development API", lifespan=lifespan)
+    api = FastAPI(title="AgentFlow AI", lifespan=lifespan)
 
     @api.post("/api/v1/runs", status_code=202)
-    def create_run(body: RunRequest, request: Request) -> dict[str, Any]:
-        service: Workflow = request.app.state.workflow
-        run_id = service.create(body, request.app.state.limits)
+    def create_run(body: RunRequest, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        store: Store = request.app.state.store
+        clock = workflow.clock if workflow is not None else time.time
+        run_id = store.create(body, request.app.state.limits, clock(), background).id
+        if background:
+            tasks.add_task(dispatch, store, run_id)
         return {"id": run_id, "status": "queued"}
 
     @api.get("/api/v1/runs/{run_id}")
     def get_run(run_id: UUID, request: Request) -> dict[str, Any]:
-        service: Workflow = request.app.state.workflow
+        store: Store = request.app.state.store
         try:
-            return service.store.details(str(run_id))
+            return store.details(str(run_id))
         except RunNotFound:
             raise HTTPException(status_code=404, detail="Run not found") from None
 
     @api.post("/api/v1/runs/{run_id}/execute")
     def execute_run(run_id: UUID, request: Request) -> dict[str, Any]:
-        service: Workflow = request.app.state.workflow
+        if background or workflow is None:
+            raise HTTPException(status_code=409, detail="Run execution is managed by the worker")
         try:
-            return service.execute(str(run_id))
+            return workflow.execute(str(run_id))
         except RunNotFound:
             raise HTTPException(status_code=404, detail="Run not found") from None
         except RunBusy:
             raise HTTPException(status_code=409, detail="Run is executing") from None
+
+    def resource_action(
+        run_id: UUID,
+        request: Request,
+        tasks: BackgroundTasks,
+        action: str,
+        approval_id: UUID | None = None,
+        decision: str | None = None,
+    ) -> dict[str, Any]:
+        store: Store = request.app.state.store
+        now = workflow.clock() if workflow is not None else time.time()
+        try:
+            if approval_id is not None and decision is not None:
+                store.decide_approval(str(run_id), str(approval_id), decision, now)
+            else:
+                store.control_run(str(run_id), action, now)
+            if action == "resume" or decision == "approve":
+                tasks.add_task(dispatch, store, str(run_id))
+            return store.details(str(run_id))
+        except RunNotFound:
+            raise HTTPException(status_code=404, detail="Run not found") from None
+        except RunConflict:
+            raise HTTPException(
+                status_code=409, detail="Invalid or stale lifecycle transition"
+            ) from None
+
+    @api.post("/api/v1/runs/{run_id}/approvals/{approval_id}/decision")
+    def approval(
+        run_id: UUID,
+        approval_id: UUID,
+        body: ApprovalDecision,
+        request: Request,
+        tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
+        return resource_action(run_id, request, tasks, "approval", approval_id, body.decision)
+
+    @api.post("/api/v1/runs/{run_id}/pause")
+    def pause(run_id: UUID, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        return resource_action(run_id, request, tasks, "pause")
+
+    @api.post("/api/v1/runs/{run_id}/resume")
+    def resume(run_id: UUID, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        return resource_action(run_id, request, tasks, "resume")
+
+    @api.post("/api/v1/runs/{run_id}/cancel")
+    def cancel(run_id: UUID, request: Request, tasks: BackgroundTasks) -> dict[str, Any]:
+        return resource_action(run_id, request, tasks, "cancel")
+
+    @api.get("/api/v1/runs/{run_id}/events")
+    def events(
+        run_id: UUID,
+        request: Request,
+        after: Annotated[int, Query(ge=0)] = 0,
+        last_event_id: Annotated[int | None, Header(ge=0)] = None,
+    ) -> StreamingResponse:
+        store: Store = request.app.state.store
+        try:
+            store.get(str(run_id))
+        except RunNotFound:
+            raise HTTPException(status_code=404, detail="Run not found") from None
+
+        def stream() -> Iterator[str]:
+            cursor = max(after, last_event_id or 0)
+            while True:
+                for event in store.events(str(run_id), cursor):
+                    cursor = event["sequence"]
+                    yield f"id: {cursor}\nevent: {event['kind']}\ndata: {json.dumps(event)}\n\n"
+                run = store.get(str(run_id))
+                if run.status in TERMINAL and cursor >= run.event_sequence:
+                    return
+                if cursor >= run.event_sequence:
+                    yield ": keep-alive\n\n"
+                    time.sleep(1)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return api
 
