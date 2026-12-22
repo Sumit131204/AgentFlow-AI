@@ -272,3 +272,22 @@ def test_temporary_rate_limit_resumes_after_backoff() -> None:
     assert resumed["status"] == "awaiting_approval" and resumed["model_calls"] == 2
     assert resumed["charged_tokens"] == first["charged_tokens"] + 15
     assert resumed["usage"]["unknown_usage_calls"] == 1
+
+
+@pytest.mark.parametrize("model", [OPEN, CLAUDE])
+def test_credentials_and_provider_errors_stay_private(
+    model: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    flow = setup_flow(model, [401])
+    with TestClient(create_app(flow, publisher=lambda *_: None)) as client:
+        root = "/api/v1/runs"
+        created = client.post(root, json={"objective": "test", "model": model})
+        rid = created.json()["id"]
+        assert flow.execute(rid, 1)["status"] == "failed"
+        events = flow.store.events(rid, 0)
+        assert events and "private" not in json.dumps(events)
+        for url in ("/api/v1/models", root, f"{root}/{rid}", f"{root}/{rid}/events"):
+            response = client.get(url)
+            assert response.status_code == 200 and "private" not in response.text
+    assert "private" not in caplog.text

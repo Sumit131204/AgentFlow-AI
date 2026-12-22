@@ -21,7 +21,7 @@ class Contract(BaseModel):
 class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     max_tools: int = Field(default=12, ge=1, le=12)
-    tool_timeout: float = Field(default=20, gt=0, le=30)
+    tool_timeout: float = Field(default=30, gt=0, le=30)
     chunk_size: int = Field(default=500, ge=256, le=1000)
     top_k: int = Field(default=3, ge=1, le=5)
     max_steps: int = Field(default=24, ge=1, le=24)

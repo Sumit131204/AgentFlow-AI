@@ -1,3 +1,5 @@
+import json
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
@@ -389,6 +391,19 @@ class Store:
     def event(self, session: Session, run: Run, now: float, kind: str, **data: Any) -> None:
         if run.background:
             run.event_sequence += 1
+            if kind in {"attempt_started", "attempt_finished"}:
+                # Log only correlation fields. The committed ledger is authoritative.
+                logging.getLogger(__name__).info(
+                    json.dumps(
+                        {
+                            "run_id": run.id,
+                            "event": kind,
+                            "agent": data["agent"],
+                            "step": data["ordinal"],
+                            "attempt": data["attempt"],
+                        }
+                    )
+                )
             session.add(
                 RunEvent(
                     run_id=run.id, sequence=run.event_sequence, timestamp=now, kind=kind, data=data

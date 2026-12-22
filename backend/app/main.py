@@ -5,8 +5,9 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -16,6 +17,14 @@ from app.runtime import Settings
 from app.store import TERMINAL, RunBusy, RunConflict, RunNotFound, Store, postgres_engine
 from app.worker import publish_pending
 from app.workflow import Workflow
+
+
+async def check_origin(request: Request) -> None:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    origins = request.headers.getlist("origin")
+    if origins and origins not in (["http://127.0.0.1:5173"], ["http://127.0.0.1:8000"]):
+        raise HTTPException(403, "Untrusted browser origin")
 
 
 class ApprovalDecision(BaseModel):
@@ -47,7 +56,11 @@ def create_app(
             finally:
                 engine.dispose()
 
-    api = FastAPI(title="AgentFlow AI", lifespan=lifespan)
+    api = FastAPI(title="AgentFlow AI", lifespan=lifespan, dependencies=[Depends(check_origin)])
+
+    @api.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
 
     @api.get("/health")
     def health() -> dict[str, str]:

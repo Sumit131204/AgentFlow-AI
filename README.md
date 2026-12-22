@@ -52,3 +52,15 @@ node acceptance.mjs
 Set-Location ..
 docker compose down -v
 ```
+
+## Local operations and release verification
+
+Use a current Docker Desktop with Compose 2.20.2 or newer for health check start intervals. The verified environment used Compose 5.8.1. The [release checklist](docs/RELEASE.md) maps MVP requirements to tests and measurements. AgentFlow AI is licensed under [Apache-2.0](LICENSE).
+
+- **Trust boundary** — Anyone with local access can read and control all runs. Keep both listeners on 127.0.0.1, avoid tunnels or shared machines, and use the exact browser address above. Vite proxies requests on the same origin. The API permits browser writes from http://127.0.0.1 on ports 5173 and 8000. It grants no cross-origin read access. CLI calls without Origin remain possible. This provides no user authentication.
+- **Secrets** — Compose defaults to mock models and fixture embeddings. Root .env supplies Compose interpolation only. For optional live use, pass the model allowlist and required key variables from the [backend guide](backend/README.md) into both api and worker through a private local Compose override outside the repository. Preserve the existing database, Redis and memory settings. Never use VITE_ variables for secrets. Docker administrators can inspect container environments. Avoid sharing rendered Compose configuration, logs or reports.
+- **Restart** — From the same project directory with the same password, run `docker compose up --build -d --wait --wait-timeout 120` and restart Vite. Check history before resubmitting. Approval and paused states require operator input. For queued or interrupted work allow the 15-second publication lease and five-second Beat cycle after service recovery. In-flight provider calls can incur charges even if their results were lost.
+- **Diagnosis** — Check `docker compose ps -a` and `docker compose logs --tail 50 migrate worker beat api` locally. A successful migrate exits with code 0. A 503 indicates SQL readiness failure. Check the original volume password and migration logs. For missing progress check Redis, worker ping and Beat, then reload to replay persisted events. Check Chroma health and use `docker compose exec worker python -m app.cli rebuild-memory RUN_ID` for a degraded index. Do not manually edit checkpoints or dispatch rows.
+- **Retention** — Runs, approvals, excerpts, reports, usage, events and checkpoints remain until manual cleanup. Before using the destructive volume command above, verify the project name and volumes with `docker compose ps -a` and `docker volume ls`. Remove downloaded reports, screenshots and backups separately if required. Keep credentials out of objectives, source URLs and context.
+
+For a release rehearsal use the disposable browser project above. From frontend, run `node smoke.mjs`, `node acceptance.mjs` and `node benchmark.mjs` in that order before teardown. The smoke test recreates the disposable containers with existing volumes. The benchmark automatically approves 21 local fixture plans. Monitor with `docker stats` in another console. Never point these checks at an existing data stack.

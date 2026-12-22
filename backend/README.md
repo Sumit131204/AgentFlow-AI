@@ -32,7 +32,7 @@ Omitting sources retains the legacy offline workflow. For source-backed runs ins
 
 Set `AGENTFLOW_MEMORY__PORT` (default 8001) and `AGENTFLOW_MEMORY__WORKSPACE` (default local) consistently. The default fixture encoder hashes words into 384 dimensions for deterministic tests. To enable CPU-capable live embeddings, provision [all-minilm:22m](https://ollama.com/library/all-minilm:22m) separately in local Ollama on port 11434 and set `AGENTFLOW_MEMORY__MODEL=all-minilm:22m`. AgentFlow never pulls weights. Both encoders use L2 normalization. For another local model set `AGENTFLOW_MEMORY__DIMENSIONS` to its output width. Changing model or width selects a separate collection. After changing weights or losing the index, run `python -m app.cli rebuild-memory RUN_ID` for each affected run.
 
-The `AGENTFLOW_LIMITS__` overrides include `CHUNK_SIZE` (500 characters), `TOP_K` (3), `MAX_TOOLS` (12) and `TOOL_TIMEOUT` (20 seconds). For integration tests use a dedicated Chroma instance and set `AGENTFLOW_TEST_CHROMA_PORT` alongside the test database and Redis URLs.
+The `AGENTFLOW_LIMITS__` overrides include `CHUNK_SIZE` (500 characters), `TOP_K` (3), `MAX_TOOLS` (12) and `TOOL_TIMEOUT` (30 seconds). For integration tests use a dedicated Chroma instance and set `AGENTFLOW_TEST_CHROMA_PORT` alongside the test database and Redis URLs.
 
 ## Local verification (PowerShell)
 

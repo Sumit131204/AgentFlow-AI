@@ -1,3 +1,4 @@
+import json
 from collections.abc import Iterator
 from typing import Any
 from uuid import uuid4
@@ -25,7 +26,10 @@ def lifecycle() -> Iterator[tuple[Store, list[float], InMemorySaver]]:
     engine.dispose()
 
 
-def test_approval_api_and_event_replay(lifecycle: tuple[Store, list[float], InMemorySaver]) -> None:
+def test_approval_api_and_event_replay(
+    lifecycle: tuple[Store, list[float], InMemorySaver], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="app.store")
     store, now, saver = lifecycle
     jobs: list[tuple[str, int]] = []
     workflow = Workflow(store, saver, MockProvider(), clock=lambda: now[0])
@@ -71,6 +75,10 @@ def test_approval_api_and_event_replay(lifecycle: tuple[Store, list[float], InMe
             event["sequence"] for event in events[2:]
         ]
         assert "Sample" not in stream.text
+        records = [json.loads(r.message) for r in caplog.records if r.name == "app.store"]
+        assert records and all(r["run_id"] == run_id for r in records)
+        assert all(set(r) == {"run_id", "event", "agent", "step", "attempt"} for r in records)
+        assert "Sample" not in json.dumps(records)
 
 
 def test_queued_controls_and_approval_rejection(
@@ -280,3 +288,35 @@ def test_report_integrity(lifecycle: tuple[Store, list[float], InMemorySaver]) -
         assert any(
             s["output"].get("issues") == ["Failed review"] for s in client.get(path).json()["steps"]
         )
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+def test_enqueue_failure_and_lost_ack(
+    lifecycle: tuple[Store, list[float], InMemorySaver],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    delivered: bool,
+) -> None:
+    from app.worker import publish_pending
+
+    store, now, saver = lifecycle
+    monkeypatch.setattr("app.worker.time.time", lambda: now[0])
+    flow = Workflow(store, saver, MockProvider(), clock=lambda: now[0])
+    rid = flow.create(RunRequest(objective="sample"), Limits(), background=True)
+    jobs: list[tuple[str, int]] = []
+
+    def interrupted(key: str, generation: int) -> None:
+        if delivered:
+            jobs.append((key, generation))
+        raise ConnectionError("private-marker")
+
+    publish_pending(store, rid, interrupted)
+    assert "private-marker" not in caplog.text
+    assert not store.claim_publications(now[0] + 14)
+    now[0] += 15
+    publish_pending(store, send=lambda key, gen: jobs.append((key, gen)))
+    assert jobs == [(rid, 1)] * (1 + int(delivered))
+    for job in jobs:
+        assert flow.execute(*job)["status"] == "awaiting_approval"
+    assert store.details(rid)["model_calls"] == 1
+    assert not store.claim_publications(now[0] + 30)

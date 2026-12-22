@@ -352,3 +352,34 @@ def test_api_create_fetch_execute_and_validate(store: Store) -> None:
         assert executed.json()["status"] == "completed"
         assert client.get(f"/api/v1/runs/{run_id}").json() == executed.json()
         assert client.get(f"/api/v1/runs/{uuid4()}").status_code == 404
+
+
+def test_release_limits() -> None:
+    limits = Limits()
+    assert (limits.max_steps, limits.max_calls, limits.max_tokens) == (24, 16, 40000)
+    assert (limits.max_revisions, limits.max_attempts, limits.max_tools) == (1, 2, 12)
+    assert (limits.call_timeout, limits.tool_timeout, limits.max_active_seconds) == (60, 30, 600)
+    with pytest.raises(ValueError):
+        RunRequest(objective="test", sources=["fixture://solar"] * 6)
+
+
+def test_browser_boundary(store: Store) -> None:
+    api = create_app(Workflow(store, InMemorySaver(), MockProvider()), publisher=lambda *_: None)
+    with TestClient(api) as client:
+        path = "/api/v1/runs"
+        for origin in ("null", "https://example.org", "http://127.0.0.1:51730"):
+            denied = client.post(path, headers={"Origin": origin}, json={"objective": "test"})
+            assert denied.status_code == 403
+            assert "access-control-allow-origin" not in denied.headers
+        assert not client.get(path).json()["items"]
+        allowed = client.post(
+            path, headers={"Origin": "http://127.0.0.1:5173"}, json={"objective": "test"}
+        )
+        assert allowed.status_code == 202
+
+
+def test_invalid_input_is_private(store: Store) -> None:
+    with TestClient(create_app(Workflow(store, InMemorySaver(), MockProvider()))) as client:
+        bad = client.post("/api/v1/runs", json={"objective": "test", "key": "private-marker"})
+        assert bad.status_code == 422
+        assert "private-marker" not in bad.text

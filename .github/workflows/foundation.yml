@@ -1,4 +1,4 @@
-name: Foundation
+name: MVP verification
 on: [push, pull_request]
 permissions:
   contents: read
@@ -19,10 +19,9 @@ jobs:
         run: |
           python -m pip install uv
           uv pip install --system -r pyproject.toml --extra dev
-          ruff check app tests
-          ruff format --check app tests
+          ruff check app alembic tests
+          ruff format --check app alembic tests
           mypy app tests
-          python -m pytest -q -m "not postgres"
       - name: Frontend checks
         working-directory: frontend
         run: |
@@ -33,19 +32,27 @@ jobs:
           npm run build
       - name: Generate disposable local credentials
         run: echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
-      - name: Fresh migrations and checkpoint recovery
+      - name: Full suite with fresh migrations, broker and semantic index
         working-directory: backend
         run: |
           db=$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1:5432:5432 postgres:17.9)
-          trap 'docker stop "$db"' EXIT
+          trap 'docker stop "$db" ${redis:-} ${chroma:-}' EXIT
+          redis=$(docker run --rm -d -p 127.0.0.1:6379:6379 redis:7-alpine)
+          chroma=$(docker run --rm -d -e ANONYMIZED_TELEMETRY=False -p 127.0.0.1:8001:8000 chromadb/chroma:1.1.1)
+          curl --fail --retry 10 --retry-connrefused --retry-delay 2 --max-time 3 http://127.0.0.1:8001/api/v2/heartbeat
+          timeout 60 bash -c 'until docker exec "$1" redis-cli ping | grep -q PONG; do sleep 2; done' _ "$redis"
           timeout 60 bash -c 'until docker exec "$1" pg_isready -h localhost -U postgres; do sleep 2; done' _ "$db"
           export AGENTFLOW_TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1/postgres"
-          python -m pytest -q tests/test_postgres.py::test_postgres_migration_and_checkpoint_restart
+          export AGENTFLOW_TEST_REDIS_URL=redis://127.0.0.1:6379/0 AGENTFLOW_TEST_CHROMA_PORT=8001
+          python -m pytest -q
       - name: Full stack and restart
         run: |
           docker compose config --quiet
           docker compose up --build -d --wait --wait-timeout 120
           cd frontend
           node smoke.mjs
+          node acceptance.mjs
       - if: always() && env.POSTGRES_PASSWORD != ''
         run: docker compose down -v
+    env:
+      COMPOSE_PROJECT_NAME: af6${{ github.run_id }}test
