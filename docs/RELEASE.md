@@ -7,7 +7,7 @@ Baseline `745af9f` plus the Phase 7 working changes, Windows, 2026-12-22. See [s
 | Criterion | Result and evidence |
 | --- | --- |
 | Fresh deployment and mock workflow | PASS. Exported tracked files into an isolated directory, applied the scoped changes, generated a separate password and used fresh Compose volumes. Node 22.19, npm ci, Docker Desktop Linux containers, PostgreSQL 17.9 at 0004_research, Redis 7 and Chroma 1.1.1. Chrome exercised the solar fixture, persisted approval, report, E1 citation, exact Markdown bytes, reload and history. |
-| Automated checks and CI configuration | PASS locally. Commands below exited 0. The Actions YAML parsed and now runs the full suite with three disposable services, Compose smoke and Chrome acceptance. Hosted execution is unverified until a push or PR. |
+| Automated checks and CI configuration | PASS locally. Commands below exited 0. The Actions YAML parsed and now runs the full suite with three disposable services, Compose smoke and Chrome acceptance. Hosted execution was pending at the time of this local check. |
 | Failure recovery | PASS. Tests below include both failed delivery and lost acknowledgment, interruption before checkpoint, stale-owner fencing and cancellation during finalization. Real restart preserved approval and allowed completion and re-indexing. |
 | Latency and resources | PASS for local fixtures. Both p95 measurements were below 500 ms. See measurement limits below. |
 | Requirements and operations | PASS for the local MVP. See coverage below and README for clean setup, troubleshooting, retention and deletion. The maintainer has withdrawn the previous project license approval and authorized publication without an open-source project license. |
@@ -50,4 +50,45 @@ One warm-up followed by 20 sequential approved fixture workflows. Node measured 
 
 Windows reported 16.54 GB physical memory and Docker reported a 7.46 GiB limit. Five docker stats snapshots around restart and execution showed roughly 387–453 MiB combined across the six services. Worker samples reached 205 MiB and approximately one CPU core. This excludes Chrome, Vite, Docker VM overhead and other host processes. Samples do not establish peak memory, long-term growth or concurrent throughput.
 
-Live provider availability, actual billing, tokenizer behavior, public web retrieval and optional Ollama embeddings were not tested against external services. No paid calls were authorized. Use the backend guide for separately approved provider checks. Hosted CI remains pending. The local MVP is unauthenticated and unsuitable for public or shared deployment.
+Live provider availability, actual billing, tokenizer behavior, public web retrieval and optional Ollama embeddings were not tested against external services. No paid calls were authorized. Use the backend guide for separately approved provider checks. The subsequent [hosted verification](../PROGRESS.md#final-hosted-verification) passed. The local MVP is unauthenticated and unsuitable for public or shared deployment.
+
+## Local operations
+
+Follow the [Windows setup](../README.md#getting-started) using a disposable stack. Stop Vite with Ctrl+C first. Run the following checks from `frontend`. The smoke test starts Vite, creates and approves a synthetic mock run, restarts the database and application services, checks persistence and rebuilds the run index. It leaves the test record in the stack.
+
+```powershell
+npm run format
+npm run lint
+npm test
+npm run build
+node smoke.mjs
+Set-Location ..
+docker compose down
+```
+
+Normal shutdown keeps the data. Use `docker compose down -v` only to permanently discard this project's PostgreSQL, broker and ChromaDB volumes.
+
+### Browser acceptance
+
+With the development stack stopped, use a fresh disposable project from the repository root after `npm ci` in frontend. Requires locally installed Chrome. This starts its own Vite server, interrupts the test API and worker and writes screenshots under `.cache/phase6`. Run in a separate PowerShell session to isolate the Compose project name.
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "af6$([guid]::NewGuid().ToString('N'))test"
+docker compose up --build -d --wait --wait-timeout 120
+Set-Location frontend
+node acceptance.mjs
+Set-Location ..
+docker compose down
+```
+
+### Troubleshooting and retention
+
+Use a current Docker Desktop with Compose 2.20.2 or newer. The verified environment used Compose 5.8.1.
+
+- **Trust boundary** — Anyone with local access can read and control all runs. Keep both listeners on `127.0.0.1`, avoid tunnels or shared machines, and use the exact browser address above. Vite proxies requests on the same origin. The API permits browser writes from `http://127.0.0.1` on ports 5173 and 8000. It grants no cross-origin read access. CLI calls without Origin remain possible. This provides no user authentication.
+- **Secrets** — Compose defaults to mock models and fixture embeddings. Root .env supplies Compose interpolation only. For optional live use, pass the model allowlist and required key variables from the [backend guide](../backend/README.md) into both api and worker through a private local Compose override outside the repository. Preserve the existing database, Redis and memory settings. Never use VITE_ variables for secrets. Docker administrators can inspect container environments. Avoid sharing rendered Compose configuration, logs or reports.
+- **Restart** — From the same project directory with the same password, run `docker compose up --build -d --wait --wait-timeout 120` and restart Vite. Check history before resubmitting. Approval and paused states require operator input. For queued or interrupted work allow the 15-second publication lease and five-second Beat cycle after service recovery. In-flight provider calls can incur charges even if their results were lost.
+- **Diagnosis** — Check `docker compose ps -a` and `docker compose logs --tail 50 migrate worker beat api` locally. A successful migrate exits with code 0. A 503 indicates SQL readiness failure. Check the original volume password and migration logs. For missing progress check Redis, worker ping and Beat, then reload to replay persisted events. Check Chroma health and use `docker compose exec worker python -m app.cli rebuild-memory RUN_ID` for a degraded index. Do not manually edit checkpoints or dispatch rows.
+- **Retention** — Runs, approvals, excerpts, reports, usage, events and checkpoints remain until manual cleanup. Before using the destructive volume command above, verify the project name and volumes with `docker compose ps -a` and `docker volume ls`. Remove downloaded reports, screenshots and backups separately if required. Keep credentials out of objectives, source URLs and context.
+
+For a release rehearsal use the disposable browser project above. From frontend, run `node smoke.mjs`, `node acceptance.mjs` and `node benchmark.mjs` in that order before teardown. The smoke test recreates the disposable containers with existing volumes. The benchmark automatically approves 21 local fixture plans. Monitor with `docker stats` in another console. Never point these checks at an existing data stack.
