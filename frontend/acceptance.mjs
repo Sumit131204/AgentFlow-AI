@@ -34,7 +34,8 @@ try {
   const click = async (name) => button(name).click();
   const shot = (name) =>
     page.screenshot({ path: dir + "/" + name + ".png", fullPage: true });
-  const status = async (s) => page.locator(".badge." + s).waitFor();
+  const detailStatus = page.getByTestId("run-details-status");
+  const status = async (s) => detailStatus.locator(".badge." + s).waitFor();
   const submit = async (title, source = false) => {
     await page
       .getByRole("link", { name: "New workflow", exact: true })
@@ -123,9 +124,23 @@ try {
   await button("Download Markdown").waitFor();
   await page.getByRole("navigation").getByText("Run history").click();
   await page.reload();
-  await page.locator('a[href="#/runs/' + id + '"]').click();
-  await status("completed");
-  console.log("Refresh and history verified");
+  const historyRun = page.locator('a[href="#/runs/' + id + '"]');
+  await historyRun.locator(".badge.completed").waitFor();
+  const completedRows = await page
+    .locator(".historyRow .badge.completed")
+    .count();
+  assert.equal(await detailStatus.count(), 0);
+  // Start the detail-status wait while history is still rendered.
+  await Promise.all([status("completed"), historyRun.click()]);
+  await page.waitForURL("**/#/runs/" + id);
+  await page
+    .getByRole("heading", { level: 1, name: run.objective, exact: true })
+    .waitFor();
+  await button("Download Markdown").waitFor();
+  console.log(
+    "Refresh and history verified; completed history rows:",
+    completedRows,
+  );
   await submit("Review the synthetic research plan");
   await status("awaiting_approval");
   await click("Reject plan");

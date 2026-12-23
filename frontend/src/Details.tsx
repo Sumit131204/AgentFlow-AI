@@ -154,7 +154,7 @@ export function Details({ id }: { id: string }) {
         Run history
       </a>
       <div>
-        <div className="actions mb-3">
+        <div className="actions mb-3" data-testid="run-details-status">
           <Badge status={run.status} />
           <span className="muted">{run.model}</span>
         </div>

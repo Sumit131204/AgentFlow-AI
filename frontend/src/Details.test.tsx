@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { Controls } from "./Details";
+import { Controls, Details } from "./Details";
 import { History } from "./History";
 import type { Run } from "./contracts";
 const refresh = vi.fn().mockResolvedValue(undefined);
@@ -35,6 +35,77 @@ it("shows history loading, empty and error states", async () => {
   await screen.findByText("No workflows yet");
   view.rerender(<History key="next" page={2} />);
   await screen.findByRole("alert");
+});
+it("distinguishes the selected run status from multiple completed history rows", async () => {
+  const selected = {
+    ...run,
+    id: "selected",
+    objective: "Solar research",
+    created_at: 1,
+    updated_at: 2,
+    status: "completed" as const,
+  };
+  const completed: Run = {
+    ...selected,
+    background: false,
+    context: "",
+    sources: [],
+    sources_metadata: [],
+    evidence: [],
+    steps: [],
+    attempts: [],
+    usage: {
+      calls: 0,
+      known_input_tokens: 0,
+      known_output_tokens: 0,
+      unknown_usage_calls: 0,
+      missing_rate_calls: 0,
+      estimated_cost_usd: 0,
+      by_agent: {},
+    },
+    event_sequence: 0,
+    approval: null,
+    failure_code: null,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [
+            selected,
+            { ...selected, id: "smoke", objective: "Persistence smoke" },
+          ],
+          has_more: false,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(completed))
+      .mockResolvedValueOnce(
+        Response.json({
+          report: "# Report",
+          review: { passed: true, issues: [] },
+          evidence: [],
+          sources_metadata: [],
+          citations: [],
+        }),
+      ),
+  );
+  const view = render(<History page={1} />);
+  expect(await screen.findAllByText("completed", { exact: true })).toHaveLength(
+    2,
+  );
+  expect(screen.getByRole("link", { name: /Solar research/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Persistence smoke/ })).toBeTruthy();
+  expect(screen.queryByTestId("run-details-status")).toBeNull();
+
+  view.rerender(<Details id={selected.id} />);
+  await screen.findByRole("heading", { name: selected.objective });
+  const detailStatus = await screen.findByTestId("run-details-status");
+  expect(detailStatus.querySelector(".badge.completed")?.textContent).toBe(
+    "completed",
+  );
+  await screen.findByRole("button", { name: "Download Markdown" });
 });
 it("limits controls to authoritative transitions and refreshes after requests", async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json({}));
