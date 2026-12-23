@@ -2,7 +2,13 @@
 
 ## Current checkpoint
 
-**Phase 7 — hosted browser acceptance repair passes independent local verification, 2026-12-23.** Published readiness repair commit `4c9103762e1b75d535d1ceb0c57d415c5a67f8fa` on `main` at [Sumit131204/AgentFlow-AI](https://github.com/Sumit131204/AgentFlow-AI), publicly without a project license. Its hosted integration checks passed. The hosted browser acceptance step exposed a separate locator defect. Local Phase 7 evidence below remains applicable for unchanged components.
+**Phase 7 — PASS, MVP complete, 2026-12-23.** Published application commit `bc26fc81df85d64e94580092220e43171ccb40fe` on `main` at [Sumit131204/AgentFlow-AI](https://github.com/Sumit131204/AgentFlow-AI), publicly without a project license. All mandatory local MVP acceptance criteria passed independent verification and the complete hosted workflow succeeded. No unresolved P0–P3 findings or mandatory MVP blockers remain. Phase 8 is deferred.
+
+### Final hosted verification
+
+- [MVP verification run 51246162357](https://github.com/Sumit131204/AgentFlow-AI/actions/runs/51246162357) completed successfully on 2026-12-23 for application commit `bc26fc81df85d64e94580092220e43171ccb40fe`, matching local and remote `main`. The `verify` job completed in 2 minutes 58 seconds. Backend Ruff, formatting and mypy, six readiness regressions, frontend formatting/lint, 19 frontend tests and production build all passed.
+- ChromaDB readiness returned HTTP 200 on `/api/v2/heartbeat`. Fresh migrations, Redis and semantic-index integration passed all 167 backend tests with one existing deprecation warning. Compose startup, restart smoke, mock worker and index rebuild passed. Browser acceptance verified 30 contiguous events after API restart, matching Markdown and E1, history reopening with two completed badges, approval rejection, pause/resume, cancellation and linked retry. Docker cleanup passed. The previous two hosted failure records below are historical and both defects are resolved. Earlier release evidence marking hosted CI pending is superseded by this run.
+- Verification limits remain in effect. Live provider availability, actual billing, tokenizer behavior, public web retrieval/TLS interoperability and optional Ollama embeddings remain unverified. Local fixture performance and memory measurements exclude sustained or concurrent load, peak usage and host overhead. Credential pattern scans cannot exclude every secret format. The MVP is intended for unauthenticated local use; authentication, tenant isolation and deployment hardening are deferred to Phase 8. Source publication is complete, without a project license. The CI runner also emitted a non-blocking Node.js 20 action-runtime deprecation warning.
 
 ### Hosted browser acceptance failure — status locator repair (P1)
 
